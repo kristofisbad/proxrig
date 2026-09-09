@@ -1815,7 +1815,7 @@
                 setSecondaryState(false, false);
                 var validDrivers = validStoredDrivers(comp);
                 var targets = selectedTargets(comp, validDrivers);
-                applyButton.enabled = validDrivers.length > 0 && targets.length > 0;
+                applyButton.enabled = validDrivers.length > 0;
                 if (validDrivers.length === 0) {
                     setStatus("Select drivers.", "Select one or more visual layers, then click Set drivers.");
                 } else if (targets.length === 0) {

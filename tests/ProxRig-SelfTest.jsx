@@ -271,10 +271,10 @@
             var target = addLayer(comp, "Target", [400, 200], false);
             var rig = api.createRig(comp,
                 [addLayer(comp, "Far", [0, 200], false), addLayer(comp, "Near", [500, 200], false)],
-                [target], ["position", "scale"]);
+                [target], ["position"]);
             effect(rig.controller, "Range").property(1).setValue(200);
-            assertTrue(evaluated(position(target), 0)[0] > 400, "The farther driver controlled Move.");
-            assertNear(evaluated(scale(target), 0), [115, 115], 0.2, "Smooth midpoint falloff is wrong.");
+            assertNear(evaluated(position(target), 0), [425, 200], 0.2,
+                "Nearest-driver direction or smooth midpoint falloff is wrong.");
         });
 
         test("2D drivers and targets use visible bounds centers", function () {
@@ -423,6 +423,8 @@
             amount.setValueAtTime(0, 10);
             amount.setValueAtTime(1, 40);
             api.updateRig(comp, rig.id, [driver], ["scale", "rotation"]);
+            range = effect(rig.controller, "Range").property(1);
+            amount = effect(rig.controller, "Scale").property(1);
             assertTrue(range.numKeys === 2 && amount.numKeys === 2, "Update changed key counts.");
             assertNear(range.keyValue(2), 800, 0.001, "Update changed Range keys.");
             assertNear(amount.keyValue(2), 40, 0.001, "Update changed Scale keys.");

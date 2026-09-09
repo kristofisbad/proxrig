@@ -3,11 +3,12 @@
 ## Status
 
 Implementation is complete. The Node smoke suite and JSX syntax checks pass.
-The first After Effects 26.3 self-test exposed a stale Effect reference in guide
-control ordering; that defect is fixed, and the 34-case in-app self-test must be
-rerun before v9 is considered fully accepted. The compact panel also still
-requires visual verification. This is the canonical plan for ProxRig v9; do not
-expand the scope without a new user decision.
+The second After Effects 26.3 run passed 32 of 34 cases; its two failures were
+corrected harness assumptions about live Move distance and invalidated Effect
+references. A manual check also exposed a disabled Create-button refresh edge
+case, which is fixed. The 34-case in-app self-test and compact panel must be
+rerun before v9 is considered fully accepted. This is the canonical plan for
+ProxRig v9; do not expand the scope without a new user decision.
 
 ## Goal
 

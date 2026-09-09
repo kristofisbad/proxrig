@@ -67,6 +67,8 @@ assert(source.indexOf("MAX_BAKE_SAMPLES") >= 0 && source.indexOf("reducedSampleI
     "Bake safeguards are missing");
 assert(source.indexOf("function rigStructureIsComplete") >= 0,
     "damaged-reaction UI guard is missing");
+assert(source.indexOf("applyButton.enabled = validDrivers.length > 0;") >= 0,
+    "Create cannot receive the target-selection refresh click after drivers are set");
 assert(source.indexOf("findEffect(controller, ordered[i].name, ordered[i].matchName)") >= 0,
     "control ordering does not reacquire references after moveTo");
 assert(source.indexOf("Old reaction found.") >= 0, "old-rig refusal state is missing");
