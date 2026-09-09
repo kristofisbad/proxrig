@@ -2,11 +2,12 @@
 
 ## Status
 
-Implementation is complete. The Node smoke suite and JSX
-syntax checks pass. The 34-case in-app self-test and compact panel still require
-verification in After Effects before v9 is considered fully accepted. This is
-the canonical plan for ProxRig v9; do not expand the scope without a new user
-decision.
+Implementation is complete. The Node smoke suite and JSX syntax checks pass.
+The first After Effects 26.3 self-test exposed a stale Effect reference in guide
+control ordering; that defect is fixed, and the 34-case in-app self-test must be
+rerun before v9 is considered fully accepted. The compact panel also still
+requires visual verification. This is the canonical plan for ProxRig v9; do not
+expand the scope without a new user decision.
 
 ## Goal
 

@@ -768,16 +768,21 @@
     }
 
     function orderControllerEffects(controller, propertyIds, driverCount) {
-        var ordered = [findEffect(controller, RANGE_NAME, "ADBE Slider Control")];
+        var ordered = [{name: RANGE_NAME, matchName: "ADBE Slider Control"}];
         var i;
         for (i = 0; i < propertyIds.length; i++) {
             var definition = propertyDef(propertyIds[i]);
-            ordered.push(findEffect(controller, definition.effectName, definition.effectMatchName));
+            ordered.push({name: definition.effectName, matchName: definition.effectMatchName});
         }
         for (i = 1; i <= driverCount; i++) {
-            ordered.push(findEffect(controller, DRIVER_PREFIX + i, "ADBE Layer Control"));
+            ordered.push({name: DRIVER_PREFIX + i, matchName: "ADBE Layer Control"});
         }
-        for (i = ordered.length - 1; i >= 0; i--) moveEffectTo(ordered[i], 1);
+        for (i = ordered.length - 1; i >= 0; i--) {
+            moveEffectTo(
+                findEffect(controller, ordered[i].name, ordered[i].matchName),
+                1
+            );
+        }
     }
 
     function ensureControllerEffects(controller, drivers, propertyIds, addedNames) {
