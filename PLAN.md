@@ -2,9 +2,10 @@
 
 ## Status
 
-Planning is complete. Implementation has not started. This is the canonical
-plan for ProxRig v9. Read `AGENTS.md`, `README.md`, `ProxRig.jsx`, and both test
-files before implementation. Do not expand the scope without a new user
+Implementation is complete. The Node smoke suite and JSX
+syntax checks pass. The 34-case in-app self-test and compact panel still require
+verification in After Effects before v9 is considered fully accepted. This is
+the canonical plan for ProxRig v9; do not expand the scope without a new user
 decision.
 
 ## Goal

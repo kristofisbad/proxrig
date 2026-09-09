@@ -1,21 +1,23 @@
-# ProxRig.jsx (v8)
+# ProxRig.jsx (v9)
 
-Makes layers react to the nearest driver with Position, Scale, Rotation, or
-Opacity. Scale is enabled by default.
+Makes layers react to the nearest driver with Move, Scale, Rotate, or Opacity.
+Scale is enabled by default, and the reaction uses a smooth fixed falloff.
 
 ## Quick start
 
 1. Select one or more driver layers and click **Set drivers**.
 2. Select the target layers.
-3. Choose the reactions and click **Create reaction**.
-4. Adjust **Range**, the reaction amounts, and the **Response** curve on the
-   generated guide.
+3. Choose the reactions and click **Create**.
+4. Adjust **Range** and the enabled reaction amounts on the generated
+   **ProxRig** guide.
 
 To change drivers, select the new drivers, click **Set drivers**, then select any
-member of the reaction and click **Update reaction**. Use **Keep result** to
-create ordinary keyframes or **Remove reaction** to restore the original values.
+member of the reaction and click **Update**. You can also replace a guide's
+**Driver** Layer Control directly. Use **Bake** to create ordinary keyframes or
+**Remove** to reveal the original values immediately.
 
 ## Limits
 
 Cameras and lights cannot be drivers. Visible 2D centers ignore Glow, Blur, and
-other effect halos.
+other effect halos. ProxRig v9 leaves reactions created by older versions
+untouched.
