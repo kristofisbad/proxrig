@@ -2,13 +2,14 @@
 
 ## Status
 
-Implementation is complete. The Node smoke suite and JSX syntax checks pass.
-The second After Effects 26.3 run passed 32 of 34 cases; its two failures were
+Implementation now includes the stronger fixed ease-out falloff and independent
+reaction strength. The Node smoke suite and JSX syntax checks pass. The second
+After Effects 26.3 run passed 32 of 34 earlier cases; its two failures were
 corrected harness assumptions about live Move distance and invalidated Effect
 references. A manual check also exposed a disabled Create-button refresh edge
-case, which is fixed. The 34-case in-app self-test and compact panel must be
-rerun before v9 is considered fully accepted. This is the canonical plan for
-ProxRig v9; do not expand the scope without a new user decision.
+case, which is fixed. The updated 35-case in-app self-test and compact panel
+must be rerun before v9 is considered fully accepted. This is the canonical
+plan for ProxRig v9; do not expand the scope without a new user decision.
 
 ## Goal
 
@@ -27,7 +28,8 @@ Bake, safe Remove, and user-resource protection.
 5. Rename `Create reaction` to `Create`, `Update reaction` to `Update`,
    `Keep result` to `Bake`, and `Remove reaction` to `Remove`.
 6. Remove the generated `Response` control and its two-keyframe curve system.
-   Use one fixed smooth falloff internally.
+   Use one fixed quadratic ease-out falloff internally so useful influence
+   extends farther through Range without another setting.
 7. Remove every generated `ProxRig driver link` identity Slider Control from
    driver layers and delete the associated token/cleanup system.
 8. Keep driver Layer Controls on the guide. A missing driver must safely
@@ -106,9 +108,13 @@ Driver layers receive no controls, effects, markers, or other resources.
 
 ## Reaction behavior
 
-- `Range` defines the maximum distance from the nearest valid driver.
-- Use the current smoothstep curve internally for falloff from full influence
-  to zero. Do not expose curve presets or falloff settings.
+- `Range` defines the maximum XYZ distance in composition pixels from the
+  nearest valid driver. A percentage would be ambiguous across differently
+  sized layers, compositions, and 3D depth.
+- Use a fixed quadratic ease-out curve internally for falloff from full
+  influence to zero. Do not expose curve presets or falloff settings.
+- Compute every enabled reaction from the target's pre-Move center. Move must
+  not change the proximity strength used by Scale, Rotate, or Opacity.
 - `Move` uses the current Pull distance behavior: positive values move toward
   the driver and negative values move away.
 - `Scale` adds a percentage of the target's underlying Scale.
@@ -179,7 +185,7 @@ Update the smoke suite and AE self-test to cover:
 - exact v9 ownership and rejection of old rigs;
 - no Response or driver identity effects;
 - exact generated guide/target controls and their order;
-- all four reactions, nearest-driver selection, fixed smooth falloff, 2D/3D
+- all four reactions, nearest-driver selection, fixed ease-out falloff, 2D/3D
   behavior, parenting, and missing-resource fallbacks;
 - direct valid Driver control replacement;
 - atomic Create/Update and safe handling of duplicate or modified resources;
@@ -216,7 +222,8 @@ must be an intentional refusal fixture or historical plan text.
 - Driver layers remain untouched.
 - The guide contains only Range, enabled amounts, and Driver controls.
 - Targets contain only one ProxRig Layer Control per reaction.
-- Fixed smooth falloff replaces Response without changing core proximity use.
+- Fixed ease-out falloff replaces Response without changing core proximity use.
+- Move does not change the strength of Scale, Rotate, or Opacity.
 - Move, Scale, Rotate, Opacity, multiple drivers, 2D/3D, and Update still work.
 - Bake and immediate Remove preserve unrelated user work.
 - Old rigs are refused and left untouched.

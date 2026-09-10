@@ -154,14 +154,15 @@ function scalarProperty(value) {
     return function () { return value; };
 }
 
-function makeController(driverLayers) {
+function makeController(driverLayers, values) {
+    values = values || {};
     return {
         effect: function (name) {
-            if (name === "Range") return scalarProperty(200);
-            if (name === "Move") return scalarProperty(50);
-            if (name === "Scale") return scalarProperty(30);
-            if (name === "Rotate") return scalarProperty(15);
-            if (name === "Opacity") return scalarProperty(-50);
+            if (name === "Range") return scalarProperty(values.range === undefined ? 200 : values.range);
+            if (name === "Move" && values.move !== undefined) return scalarProperty(values.move);
+            if (name === "Scale") return scalarProperty(values.scale === undefined ? 30 : values.scale);
+            if (name === "Rotate") return scalarProperty(values.rotate === undefined ? 15 : values.rotate);
+            if (name === "Opacity") return scalarProperty(values.opacity === undefined ? -50 : values.opacity);
             if (name.indexOf("Driver ") === 0) {
                 return scalarProperty(driverLayers[parseInt(name.substring(7), 10) - 1]);
             }
@@ -206,7 +207,9 @@ function evaluate(expression, options) {
             return scalarProperty(options.controller);
         },
         toWorld: options.toWorld || function (value) {
-            return [options.position[0] + value[0], options.position[1] + value[1], value.length > 2 ? value[2] : 0];
+            var z = (options.position.length > 2 ? options.position[2] : 0) +
+                (value.length > 2 ? value[2] : 0);
+            return [options.position[0] + value[0], options.position[1] + value[1], z];
         }
     };
     return vm.runInNewContext(expression, {
@@ -224,43 +227,86 @@ var controller = makeController([driverA]);
 var positionExpression = build("pr_test", "position", 2);
 new vm.Script(positionExpression);
 assert(positionExpression.indexOf("// ProxRig:v9:pr_test:position") === 0, "expression tag is not exact");
-assert(positionExpression.indexOf("t*t*(3-2*t)") >= 0, "fixed smoothstep falloff is missing");
+assert(positionExpression.indexOf("return 1-u*u") >= 0, "fixed ease-out falloff is missing");
 close(evaluate(positionExpression, {
     value: [0, 0], position: [0, 0], controller: controller
-}), [25, 0], 0.001, "Move response is wrong");
+}), [37.5, 0], 0.001, "Move response is wrong");
 close(evaluate(build("pr_test", "scale", 2), {
     value: [100, 100], position: [0, 0], controller: controller
-}), [115, 115], 0.001, "Scale response is wrong");
+}), [122.5, 122.5], 0.001, "Scale response is wrong");
 close(evaluate(build("pr_test", "rotation", 2), {
     value: 0, position: [0, 0], controller: controller
-}), 7.5, 0.001, "Rotate response is wrong");
+}), 11.25, 0.001, "Rotate response is wrong");
 close(evaluate(build("pr_test", "opacity", 2), {
     value: 100, position: [0, 0], controller: controller
-}), 75, 0.001, "Opacity response is wrong");
+}), 62.5, 0.001, "Opacity response is wrong");
+
+var combinedController = makeController([driverA], {move: 50});
+var movedPosition = evaluate(positionExpression, {
+    value: [0, 0], position: [0, 0], controller: combinedController
+});
+close(evaluate(build("pr_test", "scale", 2), {
+    value: [100, 100], position: movedPosition, controller: combinedController
+}), [122.5, 122.5], 0.001, "Move changed Scale proximity");
+close(evaluate(build("pr_test", "rotation", 2), {
+    value: 0, position: movedPosition, controller: combinedController
+}), 11.25, 0.001, "Move changed Rotate proximity");
+close(evaluate(build("pr_test", "opacity", 2), {
+    value: 100, position: movedPosition, controller: combinedController
+}), 62.5, 0.001, "Move changed Opacity proximity");
+
+var negativeMoveController = makeController([driverA], {move: -50});
+var negativeMovedPosition = evaluate(positionExpression, {
+    value: [0, 0], position: [0, 0], controller: negativeMoveController
+});
+close(evaluate(build("pr_test", "scale", 2), {
+    value: [100, 100], position: negativeMovedPosition, controller: negativeMoveController
+}), [122.5, 122.5], 0.001, "Negative Move changed Scale proximity");
+
+var multiController = makeController([makeDriver([-300, 0, 0]), driverA], {move: 50});
+var multiMovedPosition = evaluate(build("pr_multi", "position", 2, null, 2), {
+    value: [0, 0], position: [0, 0], controller: multiController
+});
+close(evaluate(build("pr_multi", "scale", 2, null, 2), {
+    value: [100, 100], position: multiMovedPosition, controller: multiController
+}), [122.5, 122.5], 0.001, "Multiple drivers changed shared proximity");
+
+var driver3D = makeDriver([100, 0, 100], null, true);
+var controller3D = makeController([driver3D], {move: 50});
+var movedPosition3D = evaluate(build("pr_3d", "position", 3), {
+    value: [0, 0, 0], position: [0, 0, 0], anchorPoint: [0, 0, 0], controller: controller3D
+});
+close(evaluate(build("pr_3d", "scale", 3), {
+    value: [100, 100, 100], position: movedPosition3D, anchorPoint: [0, 0, 0], controller: controller3D
+}), [115, 115, 115], 0.001, "3D Move changed Scale proximity");
+
+close(evaluate(build("pr_out", "scale", 2), {
+    value: [100, 100], position: [0, 0], controller: makeController([makeDriver([300, 0, 0])])
+}), [100, 100], 0.001, "Falloff did not reach zero at Range");
 
 var replaceableDrivers = [driverA];
 var replaceableController = makeController(replaceableDrivers);
 close(evaluate(positionExpression, {
     value: [0, 0], position: [0, 0], controller: replaceableController
-}), [25, 0], 0.001, "initial driver response is wrong");
+}), [37.5, 0], 0.001, "initial driver response is wrong");
 replaceableDrivers[0] = makeDriver([-100, 0, 0]);
 close(evaluate(positionExpression, {
     value: [0, 0], position: [0, 0], controller: replaceableController
-}), [-25, 0], 0.001, "direct Driver control replacement did not take effect");
+}), [-37.5, 0], 0.001, "direct Driver control replacement did not take effect");
 
 var nearestController = makeController([makeDriver([500, 0, 0]), makeDriver([50, 0, 0])]);
 close(evaluate(build("pr_near", "position", 2, null, 2), {
     value: [0, 0], position: [0, 0], controller: nearestController
-}), [42.1875, 0], 0.001, "nearest driver was not used");
+}), [46.875, 0], 0.001, "nearest driver was not used");
 
 var visualDriver = makeDriver([80, 0, 0], {left: 0, top: 0, width: 40, height: 20}, false);
 close(evaluate(positionExpression, {
     value: [0, 0], position: [0, 0], controller: makeController([visualDriver])
-}), [24.69041, 2.46904], 0.001, "2D driver visible center was ignored");
+}), [37.189515, 3.7189515], 0.001, "2D driver visible center was ignored");
 var threeDDriver = makeDriver([80, 0, 0], {left: 0, top: 0, width: 40, height: 20}, true);
 close(evaluate(positionExpression, {
     value: [0, 0], position: [0, 0], controller: makeController([threeDDriver])
-}), [32.4, 0], 0.001, "3D driver did not use its anchor");
+}), [42, 0], 0.001, "3D driver did not use its anchor");
 
 var invalidDriver = {hasVideo: false, toWorld: function () { return [100, 0, 0]; }};
 close(evaluate(positionExpression, {

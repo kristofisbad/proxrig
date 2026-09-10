@@ -10,7 +10,7 @@
 (function proxRigSelfTest() {
     var TEST_NAME = "ProxRig Self-Test v9";
     var FIXTURE_PREFIX = "__ProxRig_SelfTest_";
-    var EXPECTED_TESTS = 34;
+    var EXPECTED_TESTS = 35;
     var sessionId = "prst_" + new Date().getTime();
     var testFolder = null;
     var currentFixture = null;
@@ -258,6 +258,25 @@
             assertTrue(evaluated(opacity(target), 0) < 55, "Opacity did not react.");
         });
 
+        test("Move does not change other reaction strengths", function () {
+            var comp = makeFixture("Independent_Reactions");
+            var parent = addLayer(comp, "Parent", [400, 250], false);
+            rotation(parent).setValue(30);
+            scale(parent).setValue([150, 70]);
+            var target = addLayer(comp, "Target", [0, 0], false);
+            target.parent = parent;
+            position(target).setValue([0, 0]);
+            var rig = api.createRig(comp, [addLayer(comp, "Driver", [550, 250], false)], [target],
+                ["position", "scale", "rotation", "opacity"]);
+            var withMoveScale = evaluated(scale(target), 0);
+            var withMoveRotation = evaluated(rotation(target), 0);
+            var withMoveOpacity = evaluated(opacity(target), 0);
+            effect(rig.controller, "Move").property(1).setValue(0);
+            assertNear(evaluated(scale(target), 0), withMoveScale, 0.05, "Move changed Scale strength.");
+            assertNear(evaluated(rotation(target), 0), withMoveRotation, 0.05, "Move changed Rotate strength.");
+            assertNear(evaluated(opacity(target), 0), withMoveOpacity, 0.05, "Move changed Opacity strength.");
+        });
+
         test("Move supports negative values", function () {
             var comp = makeFixture("Move_Negative");
             var target = addLayer(comp, "Target", [100, 200], false);
@@ -266,15 +285,15 @@
             assertTrue(evaluated(position(target), 0)[0] < 100, "Negative Move did not push away.");
         });
 
-        test("Nearest driver wins with fixed smooth falloff", function () {
+        test("Nearest driver wins with fixed ease-out falloff", function () {
             var comp = makeFixture("Nearest");
             var target = addLayer(comp, "Target", [400, 200], false);
             var rig = api.createRig(comp,
                 [addLayer(comp, "Far", [0, 200], false), addLayer(comp, "Near", [500, 200], false)],
                 [target], ["position"]);
             effect(rig.controller, "Range").property(1).setValue(200);
-            assertNear(evaluated(position(target), 0), [425, 200], 0.2,
-                "Nearest-driver direction or smooth midpoint falloff is wrong.");
+            assertNear(evaluated(position(target), 0), [437.5, 200], 0.2,
+                "Nearest-driver direction or ease-out midpoint falloff is wrong.");
         });
 
         test("2D drivers and targets use visible bounds centers", function () {

@@ -893,6 +893,13 @@
         lines.push("function cl(v,a,b){return Math.max(a,Math.min(b,v));}");
         lines.push("function xyz(v){return [v[0],v[1],v.length>2?v[2]:0];}");
         lines.push("function center(L){try{if(!L.hasVideo)return null;var a=L.anchorPoint;if(a.length>2)return xyz(L.toWorld(a));var r=L.sourceRectAtTime(time,false),c=[r.left+r.width/2,r.top+r.height/2,0];return xyz(L.toWorld(c));}catch(e){return null;}}");
+        lines.push("function fall(d,r){var u=cl(d/r,0,1);return 1-u*u;}");
+        lines.push("function near(q,pts){var bi=-1,bd=1e100;for(var n=0;n<pts.length;n++){var x=pts[n][0]-q[0],y=pts[n][1]-q[1],z=pts[n][2]-q[2],d=Math.sqrt(x*x+y*y+z*z);if(d<bd){bd=d;bi=n;}}return [bi,bd];}");
+        if (config.kind !== "position") {
+            // Other properties see the evaluated Position. Reverse a valid
+            // owned Move result so every reaction measures the same base center.
+            lines.push("function unmove(q,pts,r,a){if(!q||!pts.length||Math.abs(a)<0.000001)return q;var out=null,oe=1e100;for(var j=0;j<pts.length;j++){var g=[q[0],q[1],q[2]];for(var k=0;k<20;k++){var x=pts[j][0]-g[0],y=pts[j][1]-g[1],z=pts[j][2]-g[2],d=Math.sqrt(x*x+y*y+z*z),f=fall(d,r),ng=d>0.000001?[q[0]-x/d*f*a,q[1]-y/d*f*a,q[2]-z/d*f*a]:[q[0],q[1],q[2]],ch=Math.sqrt((ng[0]-g[0])*(ng[0]-g[0])+(ng[1]-g[1])*(ng[1]-g[1])+(ng[2]-g[2])*(ng[2]-g[2]));g=ng;if(ch<0.0001)break;}var h=near(g,pts);if(h[0]===j){x=pts[j][0]-g[0];y=pts[j][1]-g[1];z=pts[j][2]-g[2];d=Math.sqrt(x*x+y*y+z*z);f=fall(d,r);var px=g[0],py=g[1],pz=g[2];if(d>0.000001){px+=x/d*f*a;py+=y/d*f*a;pz+=z/d*f*a;}var e=Math.sqrt((px-q[0])*(px-q[0])+(py-q[1])*(py-q[1])+(pz-q[2])*(pz-q[2]));if(e<oe&&e<0.01){oe=e;out=g;}}}return out||q;}");
+        }
         lines.push("if(!C){base;}else{");
         lines.push("var R=500,amt=" + numberLiteral(config.defaultAmount) + ";");
         lines.push("try{R=Math.max(0.001,C.effect(\"" + RANGE_NAME + "\")(1));}catch(e){}");
@@ -905,10 +912,13 @@
         lines.push("var off=[" + numberLiteral(config.offset[0]) + "," + numberLiteral(config.offset[1]) + "," + numberLiteral(config.offset[2]) + "];");
         lines.push("var ov=off;try{if(thisLayer.hasParent)ov=xyz(thisLayer.parent.toWorldVec(off));}catch(e){}");
         lines.push("var me=anchor?[anchor[0]+ov[0],anchor[1]+ov[1],anchor[2]+ov[2]]:null;");
-        lines.push("var nearest=null,best=1e100;");
-        lines.push("if(me){for(var i=1;i<=" + config.driverCount + ";i++){try{var L=C.effect(\"" + DRIVER_PREFIX + "\"+i)(1);if(L&&!L.toWorld)L=thisComp.layer(L);var p=center(L);if(p){var x=p[0]-me[0],y=p[1]-me[1],z=p[2]-me[2],d=Math.sqrt(x*x+y*y+z*z);if(d<best){best=d;nearest=p;}}}catch(e){}}}");
+        lines.push("var pts=[];for(var i=1;i<=" + config.driverCount + ";i++){try{var L=C.effect(\"" + DRIVER_PREFIX + "\"+i)(1);if(L&&!L.toWorld)L=thisComp.layer(L);var p=center(L);if(p)pts.push(p);}catch(e){}}");
+        if (config.kind !== "position") {
+            lines.push("try{me=unmove(me,pts,R,C.effect(\"Move\")(1));}catch(e){}");
+        }
+        lines.push("var hit=me?near(me,pts):[-1,1e100],nearest=hit[0]>=0?pts[hit[0]]:null,best=hit[1];");
         lines.push("if(!nearest){base;}else{");
-        lines.push("var t=cl(1-best/R,0,1),strength=t*t*(3-2*t);");
+        lines.push("var strength=fall(best,R);");
         if (config.kind === "position") {
             lines.push("var dx=0,dy=0,dz=0;if(best>0.000001){dx=(nearest[0]-me[0])/best;dy=(nearest[1]-me[1])/best;dz=(nearest[2]-me[2])/best;}");
             lines.push("var world=[anchor[0]+dx*strength*amt,anchor[1]+dy*strength*amt,anchor[2]+dz*strength*amt];");
