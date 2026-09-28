@@ -1806,20 +1806,20 @@
                 } else {
                     applyButton.enabled = false;
                     setStatus("Damaged reaction selected.",
-                        "This v9 reaction is incomplete or ambiguous, so ProxRig will not modify it.");
+                        "This reaction is incomplete or ambiguous, so ProxRig will not modify it.");
                 }
             } else if (currentContext.mode === "old") {
                 applyButton.text = "Create";
                 applyButton.enabled = false;
                 setSecondaryState(false, false);
                 setStatus("Old reaction found.",
-                    "ProxRig v9 leaves reactions made by earlier versions untouched.");
+                    "Reactions made by older ProxRig versions are left untouched.");
             } else if (currentContext.mode === "mixed") {
                 applyButton.text = "Update";
                 applyButton.enabled = false;
                 setSecondaryState(false, false);
                 setStatus("Mixed reactions selected.",
-                    "Select targets from one complete v9 reaction only.");
+                    "Select targets from one complete reaction only.");
             } else {
                 applyButton.text = "Create";
                 setSecondaryState(false, false);
@@ -1868,7 +1868,7 @@
                 if (currentContext.mode === "rig") {
                     var controller = findController(comp, currentContext.id);
                     if (!controller || !rigStructureIsComplete(comp, currentContext.id)) {
-                        throw new Error("Select one complete v9 reaction.");
+                        throw new Error("Select one complete reaction.");
                     }
                     var drivers = driversPending ? requiredStoredDrivers(comp) : controllerDrivers(controller, comp);
                     if (!driversPending && drivers.length !== controllerDriverCount(controller)) {
@@ -1907,7 +1907,7 @@
                 if (!comp) throw new Error("Open a composition first.");
                 var context = selectionContext(comp, selectedLayersCopy(comp));
                 if (context.mode !== "rig" || !rigStructureIsComplete(comp, context.id)) {
-                    throw new Error("Select one complete v9 reaction.");
+                    throw new Error("Select one complete reaction.");
                 }
                 var times = workAreaTimes(comp);
                 var plans = bakePlansForRig(comp, context.id, times);
@@ -1950,7 +1950,7 @@
                 if (!comp) throw new Error("Open a composition first.");
                 var context = selectionContext(comp, selectedLayersCopy(comp));
                 if (context.mode !== "rig" || !rigStructureIsComplete(comp, context.id)) {
-                    throw new Error("Select one complete v9 reaction.");
+                    throw new Error("Select one complete reaction.");
                 }
                 var result = null;
                 withUndoGroup("Remove ProxRig reaction", function () {
