@@ -15,7 +15,7 @@ this repository.
 - `tests/proxrig_smoke.js` is the Node structural smoke test.
 - `tests/ProxRig-SelfTest.jsx` is the in-app After Effects self-test.
 - `README.md` is the user documentation.
-- `PLAN.md` records the approved product contract, milestones, and status.
+- `PLAN.md` holds the current product contract (no history; Git has it).
 
 ## Checks
 

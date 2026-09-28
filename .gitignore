@@ -25,5 +25,3 @@ Thumbs.db
 # Local shared agent skill links
 .agents/skills/ae-extendscript-wsl
 .claude/skills/ae-extendscript-wsl
-
-Test Results
