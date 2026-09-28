@@ -1,30 +1,55 @@
 //@target aftereffects
 
 /*
- * Comprehensive ProxRig v9 in-app self-test.
+ * ProxRig in-app self-test.
  *
- * Run from File > Scripts > Run Script File. Passing fixtures are removed.
- * Failed fixtures remain inside one clearly named project folder.
+ * Unattended: node <skill>/scripts/run-ae-selftest.mjs [--shots <dir>] tests/ProxRig-SelfTest.jsx
+ * Manual: File > Scripts > Run Script File, then read the summary alert.
+ *
+ * All fixtures live in one project folder that is removed afterwards. In a
+ * manual run, failed fixtures are kept for inspection.
  */
 
 (function proxRigSelfTest() {
-    var TEST_NAME = "ProxRig Self-Test v9";
+    var TEST_NAME = "ProxRig Self-Test";
     var FIXTURE_PREFIX = "__ProxRig_SelfTest_";
-    var EXPECTED_TESTS = 35;
+    var EXPECTED_TESTS = 57;
+    var selftest = $.global.AE_SELFTEST;
+    var unattended = !!(selftest && selftest.unattended);
     var sessionId = "prst_" + new Date().getTime();
     var testFolder = null;
     var currentFixture = null;
     var currentFixtureName = "";
+    var extraItems = [];
+    var openWindows = [];
     var api = null;
     var passed = 0;
     var failed = 0;
+    var skipped = 0;
     var testsRun = 0;
     var results = [];
+    var failureLines = [];
     var failedFixtures = [];
     var originalActiveItem = app.project ? app.project.activeItem : null;
+    var rootItemIds = {};
+    for (var rootIndex = 1; rootIndex <= app.project.numItems; rootIndex++) {
+        rootItemIds[app.project.item(rootIndex).id] = true;
+    }
+
+    // Panel host: records dialogs instead of showing them.
+    var dialogs = { alerts: [], confirms: [], confirmAnswer: true };
+    var panelHost = {
+        alert: function (message) { dialogs.alerts.push(message); },
+        confirm: function (message) {
+            dialogs.confirms.push(message);
+            return dialogs.confirmAnswer;
+        }
+    };
+
+    function SkipTest(message) { this.message = message; }
 
     function errorText(error) {
-        var text = error ? error.toString() : "Unknown error";
+        var text = error ? (error.description || error.message || error.toString()) : "Unknown error";
         if (error && error.line !== undefined) text += " (line " + error.line + ")";
         return text;
     }
@@ -37,17 +62,19 @@
         if (!condition) throw new Error(message || "Assertion failed.");
     }
 
+    function assertEqual(actual, expected, message) {
+        if (actual !== expected) throw new Error(message + " (expected \"" + expected + "\", got \"" + actual + "\")");
+    }
+
     function assertNear(actual, expected, epsilon, message) {
         var tolerance = epsilon === undefined ? 0.05 : epsilon;
         var actualArray = actual !== null && actual !== undefined && typeof actual.length === "number";
         var expectedArray = expected !== null && expected !== undefined && typeof expected.length === "number";
         if (actualArray || expectedArray) {
-            assertTrue(actualArray && expectedArray && actual.length >= expected.length,
-                message + " (dimension mismatch)");
+            assertTrue(actualArray && expectedArray && actual.length >= expected.length, message + " (dimension mismatch)");
             for (var i = 0; i < expected.length; i++) {
                 if (Math.abs(actual[i] - expected[i]) > tolerance) {
-                    throw new Error(message + " (component " + i + ": expected " +
-                        expected[i] + ", got " + actual[i] + ")");
+                    throw new Error(message + " (component " + i + ": expected " + expected[i] + ", got " + actual[i] + ")");
                 }
             }
             return;
@@ -63,12 +90,26 @@
         assertTrue(threw, message);
     }
 
-    function makeFixture(name) {
+    function makeFixture(name, frameRate) {
         currentFixtureName = FIXTURE_PREFIX + sessionId + "_" + name;
-        currentFixture = testFolder.items.addComp(currentFixtureName, 960, 540, 1, 8, 25);
+        currentFixture = testFolder.items.addComp(currentFixtureName, 960, 540, 1, 8, frameRate || 25);
         currentFixture.workAreaStart = 0;
         currentFixture.workAreaDuration = 2;
         return currentFixture;
+    }
+
+    function closeWindows() {
+        for (var i = 0; i < openWindows.length; i++) {
+            try { openWindows[i].close(); } catch (closeError) {}
+        }
+        openWindows = [];
+    }
+
+    function removeExtraItems() {
+        for (var i = extraItems.length - 1; i >= 0; i--) {
+            try { extraItems[i].remove(); } catch (removeError) {}
+        }
+        extraItems = [];
     }
 
     function test(name, callback) {
@@ -76,18 +117,33 @@
         var id = "P" + twoDigits(testsRun);
         currentFixture = null;
         currentFixtureName = "";
+        dialogs.alerts = [];
+        dialogs.confirms = [];
+        dialogs.confirmAnswer = true;
+        var keepFixture = false;
         try {
             callback();
             passed++;
             results.push("PASS " + id + " - " + name);
-            if (currentFixture) {
-                try { currentFixture.remove(); } catch (cleanupError) {}
-            }
         } catch (error) {
-            failed++;
-            results.push("FAIL " + id + " - " + name + ": " + errorText(error));
-            if (currentFixture) failedFixtures.push(currentFixtureName);
+            if (error instanceof SkipTest) {
+                skipped++;
+                results.push("SKIP " + id + " - " + name + ": " + error.message);
+            } else {
+                failed++;
+                var line = "FAIL " + id + " - " + name + ": " + errorText(error);
+                results.push(line);
+                failureLines.push(line);
+                keepFixture = !unattended && currentFixture !== null;
+                if (keepFixture) failedFixtures.push(currentFixtureName);
+            }
         }
+        try { api.setFault(""); } catch (faultError) {}
+        closeWindows();
+        if (currentFixture && !keepFixture) {
+            try { currentFixture.remove(); } catch (cleanupError) {}
+        }
+        removeExtraItems();
     }
 
     function transform(layer, matchName) {
@@ -142,16 +198,80 @@
         return false;
     }
 
-    function bakeRig(comp, id) {
+    function bake(comp, id) {
         var times = api.workAreaTimes(comp);
         var plans = api.bakePlansForRig(comp, id, times);
-        var members = api.findRigMembers(comp, id);
-        var keys = 0;
-        api.withLayersUnlocked(members, function () {
-            keys = api.bakePlans(plans);
-            api.removeRig(comp, id);
-        });
-        return {keys: keys, samples: times.length, plans: plans.length};
+        var result = api.bakeRig(comp, id, plans);
+        return { keys: result.keys, samples: times.length, plans: plans };
+    }
+
+    function guideCount(comp) {
+        var count = 0;
+        for (var i = 1; i <= comp.numLayers; i++) {
+            var data = api.parseRigLine(comp.layer(i).comment);
+            if (data && data.role === "controller") count++;
+        }
+        return count;
+    }
+
+    // ---------- Panel driving ----------
+
+    function activate(comp) {
+        comp.openInViewer();
+        var active = app.project.activeItem;
+        assertTrue(active && active.id === comp.id, "The fixture comp did not become the active item.");
+    }
+
+    function select(comp, layers) {
+        for (var i = 1; i <= comp.numLayers; i++) comp.layer(i).selected = false;
+        for (i = 0; i < layers.length; i++) layers[i].selected = true;
+    }
+
+    function newPanel() {
+        var win = new Window("palette", "ProxRig", undefined, { resizeable: true });
+        var ui = api.buildPanel(win, panelHost);
+        openWindows.push(win);
+        return ui;
+    }
+
+    // Mimics a click: AE's mousedown refresh does not fire on notify, so run
+    // the same non-forced refresh first.
+    function click(ui, control) {
+        ui.refresh(false);
+        control.notify("onClick");
+    }
+
+    function reselect(ui, comp, layers) {
+        select(comp, layers);
+        ui.refresh(false);
+    }
+
+    function setChecks(ui, ids) {
+        var all = ["position", "scale", "rotation", "opacity"];
+        for (var i = 0; i < all.length; i++) {
+            var wanted = false;
+            for (var j = 0; j < ids.length; j++) if (ids[j] === all[i]) wanted = true;
+            ui.propertyChecks[i].value = wanted;
+        }
+    }
+
+    function checkedIds(ui) {
+        var all = ["position", "scale", "rotation", "opacity"];
+        var ids = [];
+        for (var i = 0; i < all.length; i++) if (ui.propertyChecks[i].value) ids.push(all[i]);
+        return ids.join(",");
+    }
+
+    function assertStatus(ui, expected, message) {
+        assertEqual(ui.status.text, expected, message || "Status is wrong");
+    }
+
+    function assertNoAlerts() {
+        assertTrue(dialogs.alerts.length === 0, "Unexpected alert: " + dialogs.alerts.join(" | "));
+    }
+
+    function guideOf(comp, layer) {
+        return api.findController(comp, api.layerRigId(layer));
     }
 
     app.beginUndoGroup(TEST_NAME);
@@ -165,6 +285,8 @@
         assertTrue(api, "ProxRig test API did not load.");
         testFolder = app.project.items.addFolder(FIXTURE_PREFIX + sessionId);
 
+        // ========== Core: Create ==========
+
         test("Create makes one empty source-free guide named ProxRig", function () {
             var comp = makeFixture("Guide");
             var projectItems = app.project.numItems;
@@ -172,11 +294,11 @@
                 [addLayer(comp, "Driver", [300, 200], false)],
                 [addLayer(comp, "Target", [100, 200], false)], ["scale"]);
             assertTrue(rig.controller instanceof ShapeLayer, "Guide is not a Shape layer.");
-            assertTrue(rig.controller.name === "ProxRig", "Guide name is wrong.");
+            assertEqual(rig.controller.name, "ProxRig", "Guide name is wrong");
             assertTrue(rig.controller.guideLayer, "Guide Layer is disabled.");
-            assertTrue(rig.controller.property("ADBE Root Vectors Group").numProperties === 0,
-                "Guide contains visible shapes.");
-            assertTrue(app.project.numItems === projectItems, "Create added a Project panel source item.");
+            assertTrue(rig.controller.property("ADBE Root Vectors Group").numProperties === 0, "Guide contains shapes.");
+            assertTrue(app.project.numItems === projectItems, "Create added a Project panel item.");
+            assertTrue(rig.controller.selected, "Create did not select the guide.");
         });
 
         test("Driver layers remain untouched", function () {
@@ -199,7 +321,7 @@
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
             assertTrue(api.layerRigId(rig.controller) === rig.id, "Guide id is missing.");
             assertTrue(api.layerRigId(target) === rig.id, "Target id is missing.");
-            assertTrue(scale(target).expression.indexOf("// ProxRig:v9:" + rig.id + ":scale") === 0,
+            assertTrue(scale(target).expression.indexOf("// ProxRig:v9:" + rig.id + ":scale\n") === 0,
                 "Expression ownership header is not exact.");
             assertTrue(api.expressionIsOurs(scale(target)), "Current expression was not recognized.");
         });
@@ -209,24 +331,22 @@
             var target = addLayer(comp, "Target", [100, 200], false);
             target.comment = "Important user note";
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
-            assertTrue(target.comment.indexOf("Important user note") >= 0, "Create removed the user comment.");
+            assertTrue(target.comment.indexOf("Important user note") === 0, "Create changed the user comment.");
             api.removeRig(comp, rig.id);
             assertTrue(target.comment === "Important user note", "Remove did not restore the user comment.");
         });
 
-        test("Target receives one collision-safe ProxRig connection", function () {
+        test("Target receives one collision-safe ProxRig link", function () {
             var comp = makeFixture("Target_Link");
             var target = addLayer(comp, "Target", [100, 200], false);
             var userEffect = target.property("ADBE Effect Parade").addProperty("ADBE Slider Control");
             userEffect.name = "ProxRig";
             userEffect.property(1).setValue(37);
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
-            var data = api.parseRigLine(target.comment);
-            assertTrue(data.link === "ProxRig 2", "Owned connection did not avoid the user effect.");
-            assertTrue(api.findEffect(target, "ProxRig 2", "ADBE Layer Control") !== null,
-                "Owned connection is missing.");
-            assertNear(api.findEffect(target, "ProxRig", "ADBE Slider Control").property(1).value,
-                37, 0.001, "User effect changed.");
+            assertEqual(api.parseRigLine(target.comment).link, "ProxRig 2", "Owned link did not avoid the user effect");
+            assertTrue(api.findEffect(target, "ProxRig 2", "ADBE Layer Control") !== null, "Owned link is missing.");
+            assertNear(api.findEffect(target, "ProxRig", "ADBE Slider Control").property(1).value, 37, 0.001,
+                "User effect changed.");
             assertTrue(api.rigStructureIsComplete(comp, rig.id), "New reaction is not complete.");
         });
 
@@ -240,9 +360,24 @@
             var expected = ["Range", "Move", "Scale", "Rotate", "Opacity", "Driver 1", "Driver 2"];
             assertTrue(effects.numProperties === expected.length, "Guide has extra or missing controls.");
             for (var i = 0; i < expected.length; i++) {
-                assertTrue(effects.property(i + 1).name === expected[i], "Guide control order is wrong at " + (i + 1) + ".");
+                assertEqual(effects.property(i + 1).name, expected[i], "Guide control order is wrong at " + (i + 1));
             }
+            assertNear(effects.property(1).property(1).value, 500, 0.001, "Range default is wrong.");
         });
+
+        test("Two rapid creates receive distinct ids and names", function () {
+            var comp = makeFixture("Unique_Ids");
+            var first = api.createRig(comp,
+                [addLayer(comp, "Driver A", [200, 200], false)],
+                [addLayer(comp, "Target A", [100, 200], false)], ["scale"]);
+            var second = api.createRig(comp,
+                [addLayer(comp, "Driver B", [400, 200], false)],
+                [addLayer(comp, "Target B", [500, 200], false)], ["scale"]);
+            assertTrue(first.id !== second.id, "Two instances received the same id.");
+            assertEqual(second.controller.name, "ProxRig 2", "Second guide name is wrong");
+        });
+
+        // ========== Core: reaction behavior ==========
 
         test("All four reactions evaluate safely", function () {
             var comp = makeFixture("All_Reactions");
@@ -253,9 +388,9 @@
             assertTrue(position(target).expressionError === "" && scale(target).expressionError === "" &&
                 rotation(target).expressionError === "" && opacity(target).expressionError === "",
                 "A reaction expression has an error.");
-            assertTrue(evaluated(scale(target), 0)[0] > 125, "Scale did not react.");
-            assertTrue(evaluated(rotation(target), 0) > 34, "Rotate did not add to the base value.");
-            assertTrue(evaluated(opacity(target), 0) < 55, "Opacity did not react.");
+            assertNear(evaluated(scale(target), 0), [130, 130], 0.05, "Scale did not react at full strength.");
+            assertNear(evaluated(rotation(target), 0), 35, 0.05, "Rotate did not add to the base value.");
+            assertNear(evaluated(opacity(target), 0), 50, 0.05, "Opacity did not react.");
         });
 
         test("Move does not change other reaction strengths", function () {
@@ -277,14 +412,6 @@
             assertNear(evaluated(opacity(target), 0), withMoveOpacity, 0.05, "Move changed Opacity strength.");
         });
 
-        test("Move supports negative values", function () {
-            var comp = makeFixture("Move_Negative");
-            var target = addLayer(comp, "Target", [100, 200], false);
-            var rig = api.createRig(comp, [addLayer(comp, "Driver", [200, 200], false)], [target], ["position"]);
-            effect(rig.controller, "Move").property(1).setValue(-50);
-            assertTrue(evaluated(position(target), 0)[0] < 100, "Negative Move did not push away.");
-        });
-
         test("Nearest driver wins with fixed ease-out falloff", function () {
             var comp = makeFixture("Nearest");
             var target = addLayer(comp, "Target", [400, 200], false);
@@ -292,8 +419,27 @@
                 [addLayer(comp, "Far", [0, 200], false), addLayer(comp, "Near", [500, 200], false)],
                 [target], ["position"]);
             effect(rig.controller, "Range").property(1).setValue(200);
-            assertNear(evaluated(position(target), 0), [437.5, 200], 0.2,
-                "Nearest-driver direction or ease-out midpoint falloff is wrong.");
+            assertNear(evaluated(position(target), 0), [437.5, 200], 0.2, "Nearest direction or midpoint falloff is wrong.");
+        });
+
+        test("Range and amount inputs: zero, negative, fractional, huge", function () {
+            var comp = makeFixture("Inputs");
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [addLayer(comp, "Driver", [200, 200], false)], [target],
+                ["position", "scale", "opacity"]);
+            var range = effect(rig.controller, "Range").property(1);
+            range.setValue(0);
+            assertNear(evaluated(scale(target), 0), [100, 100], 0.01, "Range 0 reacted at a distance.");
+            range.setValue(-100);
+            assertNear(evaluated(scale(target), 0), [100, 100], 0.01, "Negative Range reacted.");
+            range.setValue(1000000);
+            assertNear(evaluated(scale(target), 0), [130, 130], 0.01, "Huge Range was not full strength.");
+            effect(rig.controller, "Scale").property(1).setValue(12.5);
+            assertNear(evaluated(scale(target), 0), [112.5, 112.5], 0.01, "Fractional amount is wrong.");
+            effect(rig.controller, "Opacity").property(1).setValue(-500);
+            assertNear(evaluated(opacity(target), 0), 0, 0.01, "Opacity was not clamped at 0.");
+            effect(rig.controller, "Move").property(1).setValue(-50);
+            assertTrue(evaluated(position(target), 0)[0] < 100, "Negative Move did not push away.");
         });
 
         test("2D drivers and targets use visible bounds centers", function () {
@@ -301,8 +447,7 @@
             var driver = addBox(comp, "Driver", [200, 200], [100, 100], [0, 100]);
             var target = addBox(comp, "Target", [100, 200], [100, 100], [80, 0]);
             api.createRig(comp, [driver], [target], ["position", "scale"]);
-            assertTrue(api.parseRigLine(target.comment).offset.indexOf("80") >= 0,
-                "2D target visible-center offset was not stored.");
+            assertTrue(api.parseRigLine(target.comment).offset.indexOf("80") >= 0, "Visible-center offset was not stored.");
             assertTrue(evaluated(position(target), 0)[1] > 200, "2D driver visible center was ignored.");
         });
 
@@ -310,7 +455,7 @@
             var comp = makeFixture("Anchor_3D");
             var target = addLayer(comp, "Target", [100, 200, 50], true);
             api.createRig(comp, [addLayer(comp, "Driver", [200, 200, 100], true)], [target], ["position", "scale"]);
-            assertTrue(api.parseRigLine(target.comment).offset === "0,0,0", "3D target stored a bounds offset.");
+            assertEqual(api.parseRigLine(target.comment).offset, "0,0,0", "3D target stored a bounds offset");
             assertTrue(evaluated(position(target), 0).length === 3, "3D Move lost its Z component.");
             assertTrue(evaluated(scale(target), 0).length === 3, "3D Scale lost its Z component.");
         });
@@ -333,77 +478,43 @@
             var a = evaluated(position(target2D), 0);
             var b = evaluated(position(target3D), 0);
             assertTrue(isFinite(a[0]) && isFinite(a[1]), "Parented 2D Move is not finite.");
-            assertTrue(b.length === 3 && isFinite(b[0]) && isFinite(b[1]) && isFinite(b[2]),
-                "Parented 3D Move is not finite.");
+            assertTrue(b.length === 3 && isFinite(b[0]) && isFinite(b[1]) && isFinite(b[2]), "Parented 3D Move is not finite.");
         });
 
-        test("Camera and light drivers are rejected atomically", function () {
-            var comp = makeFixture("Invalid_Drivers");
-            var target = addLayer(comp, "Target", [100, 200], false);
-            var before = comp.numLayers;
-            assertThrows(function () {
-                api.createRig(comp, [comp.layers.addCamera("Camera", [480, 270])], [target], ["scale"]);
-            }, "Camera driver was accepted.");
-            var cameraAddedCount = comp.numLayers;
-            assertThrows(function () {
-                api.createRig(comp, [comp.layers.addLight("Light", [480, 270])], [target], ["scale"]);
-            }, "Light driver was accepted.");
-            assertTrue(scale(target).expression === "", "Invalid driver rejection changed the target.");
-            assertTrue(before + 1 === cameraAddedCount, "Camera fixture setup is inconsistent.");
-        });
-
-        test("Camera and light targets are rejected atomically", function () {
-            var comp = makeFixture("Invalid_Targets");
-            var driver = addLayer(comp, "Driver", [300, 200], false);
-            var camera = comp.layers.addCamera("Camera", [480, 270]);
-            var light = comp.layers.addLight("Light", [480, 270]);
-            var before = comp.numLayers;
-            assertThrows(function () { api.createRig(comp, [driver], [camera], ["scale"]); }, "Camera target was accepted.");
-            assertThrows(function () { api.createRig(comp, [driver], [light], ["scale"]); }, "Light target was accepted.");
-            assertTrue(comp.numLayers === before, "Invalid target rejection added a guide.");
-        });
-
-        test("Separated Move and zero-scale parents are rejected", function () {
-            var comp = makeFixture("Move_Guards");
-            var driver = addLayer(comp, "Driver", [300, 200], false);
-            var separated = addLayer(comp, "Separated", [100, 200], false);
-            position(separated).dimensionsSeparated = true;
-            assertThrows(function () { api.createRig(comp, [driver], [separated], ["position"]); },
-                "Separated Move was accepted.");
-            var parent = addLayer(comp, "Zero Parent", [0, 0], false);
-            scale(parent).setValue([0, 100]);
-            var child = addLayer(comp, "Child", [0, 0], false);
-            child.parent = parent;
-            assertThrows(function () { api.createRig(comp, [driver], [child], ["position"]); },
-                "Zero-scale parent was accepted.");
-        });
-
-        test("Foreign expressions make Create atomic", function () {
-            var comp = makeFixture("Foreign_Expression");
-            var first = addLayer(comp, "First", [100, 200], false);
-            var second = addLayer(comp, "Second", [200, 200], false);
-            scale(second).expression = "value * 2;";
-            var before = comp.numLayers;
-            assertThrows(function () {
-                api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [first, second], ["scale"]);
-            }, "Foreign expression was overwritten.");
-            assertTrue(scale(first).expression === "" && scale(second).expression === "value * 2;",
-                "Failed Create changed expressions.");
-            assertTrue(comp.numLayers === before + 1, "Failed Create added a guide.");
-        });
-
-        test("Direct Driver control replacement works", function () {
-            var comp = makeFixture("Direct_Driver");
-            var left = addLayer(comp, "Left", [0, 200], false);
-            var right = addLayer(comp, "Right", [500, 200], false);
-            var target = addLayer(comp, "Target", [300, 200], false);
-            var rig = api.createRig(comp, [left], [target], ["position"]);
-            var before = evaluated(position(target), 0)[0];
-            effect(rig.controller, "Driver 1").property(1).setValue(right.index);
-            var after = evaluated(position(target), 0)[0];
-            assertTrue(before < 300 && after > 300, "Direct replacement did not change the live driver.");
-            assertTrue(api.controllerDrivers(rig.controller, comp)[0].index === right.index,
-                "Direct replacement was not recognized by Update.");
+        test("Layer kinds: solid, text, null, precomp, adjustment, shy, hidden, trimmed, stretched", function () {
+            var comp = makeFixture("Layer_Kinds");
+            var precompItem = testFolder.items.addComp(FIXTURE_PREFIX + sessionId + "_Precomp", 200, 200, 1, 8, 25);
+            extraItems.push(precompItem);
+            var driver = comp.layers.addNull();
+            driver.name = "Null driver";
+            extraItems.push(driver.source);
+            position(driver).setValue([480, 270]);
+            var solid = comp.layers.addSolid([1, 0, 0], "Solid", 100, 100, 1);
+            extraItems.push(solid.source);
+            var text = comp.layers.addText("ProxRig");
+            var precomp = comp.layers.add(precompItem);
+            var adjustment = addLayer(comp, "Adjustment", [400, 270], false);
+            adjustment.adjustmentLayer = true;
+            var shy = addLayer(comp, "Shy", [420, 270], false);
+            shy.shy = true;
+            var hidden = addLayer(comp, "Hidden", [440, 270], false);
+            hidden.enabled = false;
+            var trimmed = addLayer(comp, "Trimmed", [460, 270], false);
+            trimmed.inPoint = 1;
+            var stretched = addLayer(comp, "Stretched", [500, 270], false);
+            stretched.stretch = 200;
+            var threeD = addLayer(comp, "3D", [520, 270, 0], true);
+            var targets = [solid, text, precomp, adjustment, shy, hidden, trimmed, stretched, threeD];
+            var rig = api.createRig(comp, [driver], targets, ["scale", "opacity"]);
+            assertTrue(api.rigStructureIsComplete(comp, rig.id), "Mixed layer kinds did not make a complete reaction.");
+            for (var i = 0; i < targets.length; i++) {
+                assertEqual(scale(targets[i]).expressionError, "", targets[i].name + " Scale expression error");
+                assertEqual(opacity(targets[i]).expressionError, "", targets[i].name + " Opacity expression error");
+            }
+            assertTrue(evaluated(scale(adjustment), 0)[0] > 100, "Null driver did not drive a nearby target.");
+            var result = api.removeRig(comp, rig.id);
+            assertTrue(result.layers === targets.length && result.expressions === targets.length * 2,
+                "Remove did not clear every layer kind.");
         });
 
         test("Missing guide and driver fall back to underlying values", function () {
@@ -418,17 +529,150 @@
             assertNear(evaluated(scale(target), 0), [100, 100], 0.01, "Missing guide fallback changed Scale.");
         });
 
+        test("Deleted Range or amount control switches the reaction off", function () {
+            var comp = makeFixture("Missing_Controls");
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [addLayer(comp, "Driver", [100, 200], false)], [target], ["scale", "opacity"]);
+            effect(rig.controller, "Scale").remove();
+            assertNear(evaluated(scale(target), 0), [100, 100], 0.01, "Deleted Scale control still reacted.");
+            assertTrue(evaluated(opacity(target), 0) < 100, "Opacity stopped reacting.");
+            effect(rig.controller, "Range").remove();
+            assertNear(evaluated(opacity(target), 0), 100, 0.01, "Deleted Range still reacted.");
+            assertTrue(!api.rigStructureIsComplete(comp, rig.id), "A rig without Range was treated as complete.");
+        });
+
+        test("Direct Driver control replacement works", function () {
+            var comp = makeFixture("Direct_Driver");
+            var left = addLayer(comp, "Left", [0, 200], false);
+            var right = addLayer(comp, "Right", [500, 200], false);
+            var target = addLayer(comp, "Target", [300, 200], false);
+            var rig = api.createRig(comp, [left], [target], ["position"]);
+            var before = evaluated(position(target), 0)[0];
+            effect(rig.controller, "Driver 1").property(1).setValue(right.index);
+            var after = evaluated(position(target), 0)[0];
+            assertTrue(before < 300 && after > 300, "Direct replacement did not change the live driver.");
+            assertTrue(api.controllerDrivers(rig.controller, comp)[0].index === right.index,
+                "Direct replacement was not recognized.");
+        });
+
+        // ========== Core: refusals ==========
+
+        test("Camera and light drivers are refused atomically", function () {
+            var comp = makeFixture("Invalid_Drivers");
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var camera = comp.layers.addCamera("Camera", [480, 270]);
+            var light = comp.layers.addLight("Light", [480, 270]);
+            var before = comp.numLayers;
+            assertThrows(function () { api.createRig(comp, [camera], [target], ["scale"]); }, "Camera driver was accepted.");
+            assertThrows(function () { api.createRig(comp, [light], [target], ["scale"]); }, "Light driver was accepted.");
+            assertTrue(scale(target).expression === "" && comp.numLayers === before, "Refusal changed the comp.");
+        });
+
+        test("Camera, light, and locked targets are refused atomically", function () {
+            var comp = makeFixture("Invalid_Targets");
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var camera = comp.layers.addCamera("Camera", [480, 270]);
+            var light = comp.layers.addLight("Light", [480, 270]);
+            var free = addLayer(comp, "Free", [100, 200], false);
+            var locked = addLayer(comp, "Locked", [100, 200], false);
+            locked.locked = true;
+            var before = comp.numLayers;
+            assertThrows(function () { api.createRig(comp, [driver], [camera], ["scale"]); }, "Camera target was accepted.");
+            assertThrows(function () { api.createRig(comp, [driver], [light], ["scale"]); }, "Light target was accepted.");
+            assertThrows(function () { api.createRig(comp, [driver], [free, locked], ["scale"]); }, "Locked target was accepted.");
+            assertTrue(comp.numLayers === before && scale(free).expression === "", "A refusal changed the comp.");
+            locked.locked = false;
+        });
+
+        test("Separated Move and zero-scale parents are refused", function () {
+            var comp = makeFixture("Move_Guards");
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var separated = addLayer(comp, "Separated", [100, 200], false);
+            position(separated).dimensionsSeparated = true;
+            assertThrows(function () { api.createRig(comp, [driver], [separated], ["position"]); }, "Separated Move was accepted.");
+            var parent = addLayer(comp, "Zero Parent", [0, 0], false);
+            scale(parent).setValue([0, 100]);
+            var child = addLayer(comp, "Child", [0, 0], false);
+            child.parent = parent;
+            assertThrows(function () { api.createRig(comp, [driver], [child], ["position"]); }, "Zero-scale parent was accepted.");
+            api.createRig(comp, [driver], [child], ["scale"]);
+            assertTrue(scale(child).expression !== "", "A zero-scale parent blocked a Scale reaction.");
+        });
+
+        test("Foreign expressions make Create atomic", function () {
+            var comp = makeFixture("Foreign_Expression");
+            var first = addLayer(comp, "First", [100, 200], false);
+            var second = addLayer(comp, "Second", [200, 200], false);
+            scale(second).expression = "value * 2;";
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var before = comp.numLayers;
+            assertThrows(function () { api.createRig(comp, [driver], [first, second], ["scale"]); },
+                "Foreign expression was overwritten.");
+            assertTrue(scale(first).expression === "" && scale(second).expression === "value * 2;", "Failed Create changed expressions.");
+            assertTrue(comp.numLayers === before, "Failed Create added a guide.");
+        });
+
+        test("Create twice on the same target is refused", function () {
+            var comp = makeFixture("Create_Twice");
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            api.createRig(comp, [driver], [target], ["scale"]);
+            var expression = scale(target).expression;
+            var guides = guideCount(comp);
+            assertThrows(function () { api.createRig(comp, [driver], [target], ["scale"]); }, "Second Create was accepted.");
+            assertTrue(scale(target).expression === expression && guideCount(comp) === guides, "Second Create changed the rig.");
+        });
+
+        test("Old reactions are detected and refused", function () {
+            var comp = makeFixture("Old_Refusal");
+            var target = addLayer(comp, "Old Target", [100, 200], false);
+            scale(target).expression = "// ProxRig:v8:old:scale\nvalue;";
+            target.comment = "ProxRig:v8;id=old;role=target;";
+            assertTrue(api.selectionContext(comp, [target]).mode === "old", "Old ProxRig was not detected.");
+            assertTrue(!api.expressionIsOurs(scale(target)), "Old expression was claimed as v9.");
+            assertThrows(function () {
+                api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
+            }, "Create overwrote an old reaction.");
+            assertTrue(scale(target).expression.indexOf("// ProxRig:v8:") === 0, "Old expression changed.");
+        });
+
+        test("Mixed v9 reactions are refused by selection context", function () {
+            var comp = makeFixture("Mixed");
+            var firstTarget = addLayer(comp, "First", [100, 200], false);
+            var secondTarget = addLayer(comp, "Second", [500, 200], false);
+            api.createRig(comp, [addLayer(comp, "Driver A", [200, 200], false)], [firstTarget], ["scale"]);
+            api.createRig(comp, [addLayer(comp, "Driver B", [400, 200], false)], [secondTarget], ["scale"]);
+            assertTrue(api.selectionContext(comp, [firstTarget, secondTarget]).mode === "mixed",
+                "Mixed instances were treated as one reaction.");
+        });
+
+        // ========== Core: Update ==========
+
         test("Update adds and removes only selected reactions", function () {
             var comp = makeFixture("Update_Reactions");
             var driver = addLayer(comp, "Driver", [300, 200], false);
             var target = addLayer(comp, "Target", [100, 200], false);
             var rig = api.createRig(comp, [driver], [target], ["scale"]);
             api.updateRig(comp, rig.id, [driver], ["position", "opacity"]);
-            assertTrue(scale(target).expression === "", "Update left removed Scale live.");
-            assertTrue(position(target).expression !== "" && opacity(target).expression !== "",
-                "Update did not add enabled reactions.");
+            assertTrue(scale(target).expression === "", "Update left the removed Scale live.");
+            assertTrue(position(target).expression !== "" && opacity(target).expression !== "", "Update did not add reactions.");
             assertTrue(effect(rig.controller, "Scale") === null && effect(rig.controller, "Move") !== null,
                 "Update did not reconcile amount controls.");
+            assertTrue(api.rigStructureIsComplete(comp, rig.id), "Updated reaction is not complete.");
+        });
+
+        test("Update twice is idempotent", function () {
+            var comp = makeFixture("Update_Twice");
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [driver], [target], ["position", "scale"]);
+            api.updateRig(comp, rig.id, [driver], ["position", "scale"]);
+            var expression = scale(target).expression;
+            var comment = target.comment;
+            var effects = effectCount(rig.controller);
+            api.updateRig(comp, rig.id, [driver], ["position", "scale"]);
+            assertTrue(scale(target).expression === expression && target.comment === comment &&
+                effectCount(rig.controller) === effects && effectCount(target) === 1, "A second Update changed the rig.");
         });
 
         test("Update preserves Range and amount animation", function () {
@@ -449,6 +693,20 @@
             assertNear(amount.keyValue(2), 40, 0.001, "Update changed Scale keys.");
         });
 
+        test("Update changes the driver count and keeps the guide locked", function () {
+            var comp = makeFixture("Update_Drivers");
+            var a = addLayer(comp, "A", [300, 200], false);
+            var b = addLayer(comp, "B", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [a, b], [target], ["scale"]);
+            rig.controller.locked = true;
+            api.updateRig(comp, rig.id, [b], ["scale"]);
+            assertTrue(effect(rig.controller, "Driver 2") === null, "Update left an obsolete Driver control.");
+            assertEqual(api.controllerDrivers(rig.controller, comp)[0].name, "B", "Update did not set the new driver");
+            assertTrue(rig.controller.locked, "Update did not restore the guide lock.");
+            rig.controller.locked = false;
+        });
+
         test("Duplicate Driver controls make Update atomic", function () {
             var comp = makeFixture("Duplicate_Driver");
             var driver = addLayer(comp, "Driver", [300, 200], false);
@@ -458,13 +716,12 @@
             duplicate.name = "Driver 1";
             duplicate.property(1).setValue(driver.index);
             var expression = scale(target).expression;
-            assertThrows(function () { api.updateRig(comp, rig.id, [driver], ["rotation"]); },
-                "Duplicate Driver control was accepted.");
+            assertThrows(function () { api.updateRig(comp, rig.id, [driver], ["rotation"]); }, "Duplicate Driver control was accepted.");
             assertTrue(scale(target).expression === expression && rotation(target).expression === "",
-                "Rejected Update changed target expressions.");
+                "Refused Update changed target expressions.");
         });
 
-        test("Changed target connections make Update atomic", function () {
+        test("Changed target links make Update atomic", function () {
             var comp = makeFixture("Changed_Link");
             var driver = addLayer(comp, "Driver", [300, 200], false);
             var target = addLayer(comp, "Target", [100, 200], false);
@@ -474,25 +731,80 @@
             api.findEffect(target, data.link, "ADBE Layer Control").property(1).setValue(other.index);
             var expression = scale(target).expression;
             assertThrows(function () { api.updateRig(comp, rig.id, [driver], ["rotation"]); },
-                "Changed target connection was overwritten.");
+                "Changed target link was overwritten.");
             assertTrue(scale(target).expression === expression && rotation(target).expression === "",
-                "Rejected Update changed reactions.");
+                "Refused Update changed reactions.");
             var effects = rig.controller.property("ADBE Effect Parade");
             assertTrue(effects.numProperties === 3 && effects.property(1).name === "Range" &&
                 effects.property(2).name === "Scale" && effects.property(3).name === "Driver 1",
-                "Rejected Update did not restore guide controls exactly.");
+                "Refused Update did not restore guide controls exactly.");
             assertTrue(!api.rigStructureIsComplete(comp, rig.id), "Changed link was treated as complete.");
         });
+
+        // ========== Core: forced mid-operation failures ==========
+
+        test("Forced Create failure rolls back without debris", function () {
+            var comp = makeFixture("Fault_Create");
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var first = addLayer(comp, "First", [100, 200], false);
+            var second = addLayer(comp, "Second", [150, 200], false);
+            first.comment = "Note";
+            var before = comp.numLayers;
+            api.setFault("create");
+            assertThrows(function () { api.createRig(comp, [driver], [first, second], ["scale", "opacity"]); },
+                "Forced failure did not throw.");
+            assertTrue(comp.numLayers === before, "Failed Create left a guide.");
+            assertTrue(scale(first).expression === "" && opacity(first).expression === "", "Failed Create left expressions.");
+            assertTrue(first.comment === "Note" && second.comment === "", "Failed Create left metadata.");
+            assertTrue(effectCount(first) === 0 && effectCount(second) === 0, "Failed Create left links.");
+        });
+
+        test("Forced Update failure restores the previous rig", function () {
+            var comp = makeFixture("Fault_Update");
+            var a = addLayer(comp, "A", [300, 200], false);
+            var b = addLayer(comp, "B", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [a], [target], ["scale"]);
+            var expression = scale(target).expression;
+            var comment = target.comment;
+            api.setFault("update");
+            assertThrows(function () { api.updateRig(comp, rig.id, [a, b], ["scale", "rotation"]); },
+                "Forced failure did not throw.");
+            assertTrue(scale(target).expression === expression && rotation(target).expression === "",
+                "Failed Update left changed expressions.");
+            assertTrue(target.comment === comment, "Failed Update changed metadata.");
+            assertTrue(effect(rig.controller, "Rotate") === null && effect(rig.controller, "Driver 2") === null,
+                "Failed Update left guide controls.");
+            assertTrue(api.rigStructureIsComplete(comp, rig.id), "Failed Update damaged the rig.");
+        });
+
+        test("Forced Bake failure restores the live reaction", function () {
+            var comp = makeFixture("Fault_Bake");
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [addLayer(comp, "Driver", [100, 200], false)], [target], ["scale"]);
+            var expression = scale(target).expression;
+            api.setFault("bake");
+            assertThrows(function () { bake(comp, rig.id); }, "Forced failure did not throw.");
+            assertTrue(scale(target).expression === expression && scale(target).numKeys === 0,
+                "Failed Bake did not restore the reaction.");
+            assertTrue(api.rigStructureIsComplete(comp, rig.id), "Failed Bake detached the rig.");
+        });
+
+        // ========== Core: Remove ==========
 
         test("Remove deletes exact v9 resources only", function () {
             var comp = makeFixture("Remove");
             var target = addLayer(comp, "Target", [100, 200], false);
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale", "opacity"]);
+            var layers = comp.numLayers;
             var result = api.removeRig(comp, rig.id);
             assertTrue(result.expressions === 2 && result.layers === 1, "Remove counts are wrong.");
             assertTrue(scale(target).expression === "" && opacity(target).expression === "", "Owned expressions remain.");
             assertTrue(api.parseRigLine(target.comment) === null, "Target metadata remains.");
-            assertTrue(target.property("ADBE Effect Parade").numProperties === 0, "Owned target link remains.");
+            assertTrue(effectCount(target) === 0, "Owned target link remains.");
+            assertTrue(comp.numLayers === layers - 1, "The unedited guide was not deleted.");
+            var again = api.removeRig(comp, rig.id);
+            assertTrue(again.layers === 0 && again.expressions === 0, "A second Remove found something.");
         });
 
         test("Remove preserves unrelated target content", function () {
@@ -510,79 +822,104 @@
             assertNear(effect(target, "User control").property(1).value, 42, 0.001, "Remove changed a user effect.");
         });
 
-        test("Remove preserves user content added to the guide", function () {
+        test("Remove keeps and detaches a guide with user content", function () {
             var comp = makeFixture("Remove_User_Guide");
             var target = addLayer(comp, "Target", [100, 200], false);
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
             var userEffect = rig.controller.property("ADBE Effect Parade").addProperty("ADBE Slider Control");
             userEffect.name = "User control";
             userEffect.property(1).setValue(31);
-            api.removeRig(comp, rig.id);
-            assertTrue(rig.controller.containingComp === comp, "Remove deleted the edited guide.");
-            assertTrue(api.parseRigLine(rig.controller.comment) === null, "Detached guide still has ownership metadata.");
-            assertNear(effect(rig.controller, "User control").property(1).value, 31, 0.001,
-                "Remove changed guide user content.");
+            var result = api.removeRig(comp, rig.id);
+            assertTrue(result.controlsKept === 1, "The edited guide was not reported as kept.");
+            assertTrue(api.parseRigLine(rig.controller.comment) === null, "Detached guide still has metadata.");
+            assertNear(effect(rig.controller, "User control").property(1).value, 31, 0.001, "Remove changed guide user content.");
         });
 
-        test("Remove preserves a redirected target connection", function () {
+        test("Remove preserves a redirected target link", function () {
             var comp = makeFixture("Remove_Redirected_Link");
             var target = addLayer(comp, "Target", [100, 200], false);
             var other = addLayer(comp, "Other", [500, 200], false);
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
             var data = api.parseRigLine(target.comment);
-            var link = api.findEffect(target, data.link, "ADBE Layer Control");
-            link.property(1).setValue(other.index);
+            api.findEffect(target, data.link, "ADBE Layer Control").property(1).setValue(other.index);
             var result = api.removeRig(comp, rig.id);
-            assertTrue(result.linksKept === 1, "Redirected connection was not reported.");
-            assertTrue(api.findEffect(target, data.link, "ADBE Layer Control") !== null,
-                "Redirected connection was deleted.");
+            assertTrue(result.linksKept === 1, "Redirected link was not reported.");
+            assertTrue(api.findEffect(target, data.link, "ADBE Layer Control") !== null, "Redirected link was deleted.");
         });
 
-        test("Old reactions are detected and refused", function () {
-            var comp = makeFixture("Old_Refusal");
-            var target = addLayer(comp, "Old Target", [100, 200], false);
-            scale(target).expression = "// ProxRig:v8:old:scale\nvalue;";
-            target.comment = "ProxRig:v8;id=old;role=target;";
-            assertTrue(api.selectionContext(comp, [target]).mode === "old", "Old ProxRig was not detected.");
-            assertTrue(!api.expressionIsOurs(scale(target)), "Old expression was claimed as v9.");
-            assertThrows(function () {
-                api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
-            }, "Create overwrote an old reaction.");
-            assertTrue(scale(target).expression.indexOf("// ProxRig:v8:") === 0, "Old expression changed.");
+        test("Remove cleans a rig whose guide was deleted", function () {
+            var comp = makeFixture("Remove_Deleted_Guide");
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
+            rig.controller.remove();
+            var result = api.removeRig(comp, rig.id);
+            assertTrue(result.layers === 1 && result.expressions === 1, "Remove did not find the orphaned target.");
+            assertTrue(result.linksKept === 0 && effectCount(target) === 0, "The orphaned link was kept.");
+            assertTrue(api.parseRigLine(target.comment) === null, "Orphaned metadata remains.");
         });
 
-        test("Mixed v9 reactions are rejected by selection context", function () {
-            var comp = makeFixture("Mixed");
-            var firstTarget = addLayer(comp, "First", [100, 200], false);
-            var secondTarget = addLayer(comp, "Second", [500, 200], false);
-            api.createRig(comp, [addLayer(comp, "Driver A", [200, 200], false)], [firstTarget], ["scale"]);
-            api.createRig(comp, [addLayer(comp, "Driver B", [400, 200], false)], [secondTarget], ["scale"]);
-            assertTrue(api.selectionContext(comp, [firstTarget, secondTarget]).mode === "mixed",
-                "Mixed instances were treated as one reaction.");
+        test("Remove cleans a target whose metadata was deleted", function () {
+            var comp = makeFixture("Remove_Lost_Metadata");
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
+            target.comment = "";
+            assertTrue(api.layerRigId(target) === rig.id, "The target was not recognized from its expression.");
+            assertTrue(!api.rigStructureIsComplete(comp, rig.id), "Lost metadata was treated as complete.");
+            api.removeRig(comp, rig.id);
+            assertTrue(scale(target).expression === "" && effectCount(target) === 0, "Remove left the reaction.");
         });
+
+        test("Duplicate guides are never complete and are detached", function () {
+            var comp = makeFixture("Damaged");
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
+            var duplicate = rig.controller.duplicate();
+            assertTrue(!api.rigStructureIsComplete(comp, rig.id), "Duplicate guides were treated as complete.");
+            assertThrows(function () { api.updateRig(comp, rig.id, [comp.layer("Driver")], ["scale"]); },
+                "Update accepted duplicate guides.");
+            var result = api.removeRig(comp, rig.id);
+            assertTrue(result.controlsKept === 2, "Ambiguous guides were not detached.");
+            assertTrue(duplicate.containingComp.id === comp.id, "Duplicate guide was deleted.");
+        });
+
+        // ========== Core: Bake ==========
 
         test("Static Bake writes one value", function () {
             var comp = makeFixture("Bake_Static");
             var target = addLayer(comp, "Target", [100, 200], false);
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [100, 200], false)], [target], ["scale"]);
             var bakedValue = evaluated(scale(target), 0);
-            var result = bakeRig(comp, rig.id);
+            var result = bake(comp, rig.id);
             assertTrue(result.keys === 0 && scale(target).numKeys === 0, "Static Bake wrote keyframes.");
             assertTrue(scale(target).expression === "", "Static Bake left a live expression.");
             assertNear(scale(target).value, bakedValue, 0.01, "Static Bake changed the result.");
+            assertTrue(guideCount(comp) === 0 && effectCount(target) === 0, "Bake did not detach the rig.");
         });
 
-        test("Animated Bake reduces frame samples", function () {
-            var comp = makeFixture("Bake_Animated");
-            var driver = addLayer(comp, "Driver", [100, 200], false);
-            position(driver).setValueAtTime(0, [100, 200]);
-            position(driver).setValueAtTime(2, [700, 200]);
-            var target = addLayer(comp, "Target", [300, 200], false);
-            var rig = api.createRig(comp, [driver], [target], ["scale"]);
-            var result = bakeRig(comp, rig.id);
-            assertTrue(result.keys > 1, "Animated Bake wrote no animation.");
-            assertTrue(result.keys < result.samples, "Animated Bake wrote every sampled frame.");
-            assertTrue(scale(target).expression === "", "Animated Bake left an expression.");
+        test("Animated Bake reduces keys and matches at 23.976, 29.97, and 60 fps", function () {
+            var rates = [23.976, 29.97, 60];
+            for (var r = 0; r < rates.length; r++) {
+                var comp = makeFixture("Bake_" + rates[r]);
+                comp.displayStartTime = 10;
+                var driver = addLayer(comp, "Driver", [100, 200], false);
+                position(driver).setValueAtTime(0, [100, 200]);
+                position(driver).setValueAtTime(2, [700, 200]);
+                var target = addLayer(comp, "Target", [300, 200], false);
+                var rig = api.createRig(comp, [driver], [target], ["position", "scale"]);
+                var result = bake(comp, rig.id);
+                assertTrue(result.keys > 2 && result.keys < result.samples * 2,
+                    rates[r] + " fps Bake did not reduce keys (" + result.keys + " of " + result.samples * 2 + ").");
+                for (var p = 0; p < result.plans.length; p++) {
+                    var plan = result.plans[p];
+                    assertTrue(plan.property.expression === "", rates[r] + " fps Bake left an expression.");
+                    for (var t = 0; t < plan.times.length; t += 7) {
+                        assertNear(plan.property.valueAtTime(plan.times[t], false), plan.values[t], plan.tolerance + 0.05,
+                            rates[r] + " fps baked value drifted at " + plan.times[t]);
+                    }
+                }
+                currentFixture.remove();
+                currentFixture = null;
+            }
         });
 
         test("Bake refuses user keys inside the work area", function () {
@@ -592,7 +929,7 @@
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [100, 200], false)], [target], ["scale"]);
             assertThrows(function () { api.bakePlansForRig(comp, rig.id, api.workAreaTimes(comp)); },
                 "Bake accepted a user key in the work area.");
-            assertTrue(scale(target).expression !== "", "Rejected Bake removed the expression.");
+            assertTrue(scale(target).expression !== "", "Refused Bake removed the expression.");
         });
 
         test("Bake preserves keys outside both work-area boundaries", function () {
@@ -603,70 +940,315 @@
             scale(target).setValueAtTime(0, [90, 90]);
             scale(target).setValueAtTime(3, [120, 120]);
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [100, 200], false)], [target], ["scale"]);
-            bakeRig(comp, rig.id);
+            bake(comp, rig.id);
             assertTrue(keyTimeExists(scale(target), 0), "Earlier user key was removed.");
             assertTrue(keyTimeExists(scale(target), 3), "Later user key was removed.");
         });
 
-        test("Damaged and duplicate guides are never treated as complete", function () {
-            var comp = makeFixture("Damaged");
-            var target = addLayer(comp, "Target", [100, 200], false);
-            var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
-            var duplicate = rig.controller.duplicate();
-            assertTrue(!api.rigStructureIsComplete(comp, rig.id), "Duplicate guides were treated as complete.");
-            var result = api.removeRig(comp, rig.id);
-            assertTrue(result.controlsKept === 2, "Ambiguous guides were not detached safely.");
-            assertTrue(duplicate.containingComp === comp, "Duplicate guide was deleted.");
+        // ========== Panel ==========
+
+        test("Panel: no comp shows Open a comp.", function () {
+            var placeholder = app.project.importPlaceholder(FIXTURE_PREFIX + sessionId + "_Footage", 100, 100, 25, 1);
+            extraItems.push(placeholder);
+            placeholder.parentFolder = testFolder;
+            try { placeholder.openInViewer(); } catch (openError) {}
+            if (app.project.activeItem instanceof CompItem) {
+                throw new SkipTest("After Effects kept a comp active; no-comp state is a manual check.");
+            }
+            var ui = newPanel();
+            assertStatus(ui, "Open a comp.");
+            assertTrue(!ui.applyButton.enabled && !ui.secondaryRow.visible, "Actions are available without a comp.");
+            click(ui, ui.setDriversButton);
+            assertStatus(ui, "Open a comp.");
+            assertNoAlerts();
         });
 
-        test("Two rapid creates receive distinct ids", function () {
-            var comp = makeFixture("Unique_Ids");
-            var first = api.createRig(comp,
-                [addLayer(comp, "Driver A", [200, 200], false)],
-                [addLayer(comp, "Target A", [100, 200], false)], ["scale"]);
-            var second = api.createRig(comp,
-                [addLayer(comp, "Driver B", [400, 200], false)],
-                [addLayer(comp, "Target B", [500, 200], false)], ["scale"]);
-            assertTrue(first.id !== second.id, "Two instances received the same id.");
+        test("Panel: Set drivers refuses empty selection and cameras without dialogs", function () {
+            var comp = makeFixture("Panel_Set_Drivers");
+            var camera = comp.layers.addCamera("Camera", [480, 270]);
+            addLayer(comp, "Layer", [100, 200], false);
+            activate(comp);
+            select(comp, []);
+            var ui = newPanel();
+            assertStatus(ui, "Select drivers.");
+            assertTrue(!ui.applyButton.enabled && ui.applyButton.text === "Create", "Create is available without drivers.");
+            click(ui, ui.setDriversButton);
+            assertStatus(ui, "Select one or more drivers.");
+            reselect(ui, comp, [camera]);
+            click(ui, ui.setDriversButton);
+            assertStatus(ui, "Camera can't be a driver.");
+            assertNoAlerts();
+        });
+
+        test("Panel: Create flow keeps selection order for drivers", function () {
+            var comp = makeFixture("Panel_Create");
+            var a = addLayer(comp, "Driver A", [600, 200], false);
+            var b = addLayer(comp, "Driver B", [800, 200], false);
+            var t1 = addLayer(comp, "Target 1", [100, 200], false);
+            var t2 = addLayer(comp, "Target 2", [150, 200], false);
+            activate(comp);
+            var ui = newPanel();
+            // A has the higher index, so this order differs from index order.
+            reselect(ui, comp, [a, b]);
+            click(ui, ui.setDriversButton);
+            assertStatus(ui, "2 drivers set.");
+            reselect(ui, comp, [t1, t2]);
+            assertStatus(ui, "2 drivers \u00b7 2 targets ready.");
+            setChecks(ui, ["position", "scale"]);
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Reaction created.");
+            assertNoAlerts();
+            var guide = guideOf(comp, t1);
+            assertTrue(guide !== null && guide.selected, "Create did not select one guide.");
+            var drivers = api.controllerDrivers(guide, comp);
+            assertTrue(drivers.length === 2 && drivers[0].name === "Driver A", "Driver 1 did not follow selection order.");
+            assertTrue(position(t2).expression !== "" && scale(t2).expression !== "", "Create did not apply the checked reactions.");
+            ui.refresh(false);
+            assertEqual(ui.applyButton.text, "Update", "Selected guide did not switch to Update");
+            assertTrue(ui.secondaryRow.visible && ui.bakeButton.enabled && ui.removeButton.enabled,
+                "Bake and Remove are not available for the new reaction.");
+        });
+
+        test("Panel: refusals show in the status line without dialogs", function () {
+            var comp = makeFixture("Panel_Refusals");
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            scale(target).expression = "value;";
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [driver]);
+            click(ui, ui.setDriversButton);
+            reselect(ui, comp, [target]);
+            setChecks(ui, ["scale"]);
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Target has a Scale expression.");
+            setChecks(ui, []);
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Choose at least one reaction.");
+            reselect(ui, comp, []);
+            setChecks(ui, ["scale"]);
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Select targets.");
+            assertTrue(guideCount(comp) === 0 && scale(target).expression === "value;", "A refusal changed the comp.");
+            assertNoAlerts();
+        });
+
+        test("Panel: selecting a rig syncs checkboxes but keeps the set drivers", function () {
+            var comp = makeFixture("Panel_Keep_Drivers");
+            var oldDriver = addLayer(comp, "Old driver", [300, 200], false);
+            var newDriver = addLayer(comp, "New driver", [500, 200], false);
+            var rigTarget = addLayer(comp, "Rig target", [100, 200], false);
+            var freeTarget = addLayer(comp, "Free target", [700, 200], false);
+            api.createRig(comp, [oldDriver], [rigTarget], ["opacity"]);
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [newDriver]);
+            click(ui, ui.setDriversButton);
+            reselect(ui, comp, [rigTarget]);
+            assertEqual(checkedIds(ui), "opacity", "Checkboxes did not sync from the rig");
+            assertStatus(ui, "Update to 1 driver.");
+            reselect(ui, comp, [freeTarget]);
+            assertStatus(ui, "1 driver \u00b7 1 target ready.");
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Reaction created.");
+            assertEqual(api.controllerDrivers(guideOf(comp, freeTarget), comp)[0].name, "New driver",
+                "Selecting a rig replaced the set drivers");
+            assertNoAlerts();
+        });
+
+        test("Panel: Update keeps rig drivers, or uses newly set ones", function () {
+            var comp = makeFixture("Panel_Update");
+            var first = addLayer(comp, "First", [300, 200], false);
+            var second = addLayer(comp, "Second", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            api.createRig(comp, [first], [target], ["scale"]);
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [target]);
+            assertStatus(ui, "1 driver \u00b7 1 target.");
+            setChecks(ui, ["scale", "rotation"]);
+            // A mousedown refresh before the click must not undo the change.
+            ui.refresh(false);
+            assertEqual(checkedIds(ui), "scale,rotation", "A refresh re-synced over the user's click");
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Reaction updated.");
+            assertTrue(rotation(target).expression !== "", "Update did not add Rotate.");
+            assertEqual(api.controllerDrivers(guideOf(comp, target), comp)[0].name, "First", "Update changed the drivers");
+            reselect(ui, comp, [second]);
+            click(ui, ui.setDriversButton);
+            reselect(ui, comp, [target]);
+            assertStatus(ui, "Update to 1 driver.");
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Reaction updated.");
+            assertEqual(api.controllerDrivers(guideOf(comp, target), comp)[0].name, "Second", "Update ignored the set drivers");
+            reselect(ui, comp, [target]);
+            assertStatus(ui, "1 driver \u00b7 1 target.");
+            assertNoAlerts();
+        });
+
+        test("Panel: a damaged rig allows only Remove", function () {
+            var comp = makeFixture("Panel_Damaged");
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
+            rig.controller.remove();
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [target]);
+            assertStatus(ui, "Damaged reaction selected.");
+            assertTrue(!ui.applyButton.enabled && !ui.bakeButton.enabled && ui.removeButton.enabled,
+                "Damaged rig actions are wrong.");
+            click(ui, ui.removeButton);
+            assertStatus(ui, "Reaction removed.");
+            assertTrue(scale(target).expression === "" && effectCount(target) === 0, "Remove left the damaged reaction.");
+            assertNoAlerts();
+        });
+
+        test("Panel: a deleted driver layer switches off and shows A driver is missing.", function () {
+            var comp = makeFixture("Panel_Deleted_Driver");
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [driver], [target], ["scale"]);
+            assertTrue(evaluated(scale(target), 0)[0] > 100, "The reaction did not start live.");
+            driver.remove();
+            assertNear(evaluated(scale(target), 0), [100, 100], 0.01, "The guide acted as a driver after deletion.");
+            assertTrue(api.controllerDrivers(rig.controller, comp).length === 0, "The deleted driver still counts.");
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [target]);
+            assertStatus(ui, "A driver is missing.");
+            assertTrue(!ui.applyButton.enabled && ui.bakeButton.enabled && ui.removeButton.enabled,
+                "Deleted-driver actions are wrong.");
+        });
+
+        test("Panel: mixed and old selections disable actions", function () {
+            var comp = makeFixture("Panel_Mixed_Old");
+            var first = addLayer(comp, "First", [100, 200], false);
+            var second = addLayer(comp, "Second", [500, 200], false);
+            var old = addLayer(comp, "Old", [300, 300], false);
+            old.comment = "ProxRig:v8;id=old;role=target;";
+            api.createRig(comp, [addLayer(comp, "Driver A", [200, 200], false)], [first], ["scale"]);
+            api.createRig(comp, [addLayer(comp, "Driver B", [400, 200], false)], [second], ["scale"]);
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [first, second]);
+            assertStatus(ui, "Mixed reactions selected.");
+            assertTrue(!ui.applyButton.enabled && !ui.secondaryRow.visible, "Mixed selection allows actions.");
+            reselect(ui, comp, [old]);
+            assertStatus(ui, "Old reaction found.");
+            assertTrue(!ui.applyButton.enabled && !ui.secondaryRow.visible, "Old selection allows actions.");
+        });
+
+        test("Panel: Bake asks once, can be cancelled, then bakes", function () {
+            var comp = makeFixture("Panel_Bake");
+            var target = addLayer(comp, "Target", [100, 200], false);
+            api.createRig(comp, [addLayer(comp, "Driver", [100, 200], false)], [target], ["scale"]);
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [target]);
+            dialogs.confirmAnswer = false;
+            click(ui, ui.bakeButton);
+            assertStatus(ui, "Bake cancelled.");
+            assertTrue(scale(target).expression !== "", "Cancelled Bake changed the reaction.");
+            dialogs.confirmAnswer = true;
+            click(ui, ui.bakeButton);
+            assertStatus(ui, "Reaction baked.");
+            assertTrue(dialogs.confirms.length === 2 && dialogs.confirms[0] === "Bake this reaction over the work area?",
+                "Bake confirmation is wrong.");
+            assertTrue(scale(target).expression === "" && guideCount(comp) === 0, "Bake did not detach the reaction.");
+            assertNoAlerts();
+        });
+
+        test("Panel: Remove on a complete rig", function () {
+            var comp = makeFixture("Panel_Remove");
+            var target = addLayer(comp, "Target", [100, 200], false);
+            api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [target]);
+            click(ui, ui.removeButton);
+            assertStatus(ui, "Reaction removed.");
+            assertTrue(scale(target).expression === "" && guideCount(comp) === 0, "Remove left the reaction.");
+            ui.refresh(true);
+            assertStatus(ui, "Select drivers.");
+            assertNoAlerts();
+        });
+
+        test("Panel layout at narrow and wide widths", function () {
+            var comp = makeFixture("Panel_Layout");
+            var drivers = [addLayer(comp, "Driver A", [300, 200], false), addLayer(comp, "Driver B", [500, 200], false)];
+            var targets = [addLayer(comp, "Target 1", [100, 200], false), addLayer(comp, "Target 2", [150, 200], false),
+                addLayer(comp, "Target 3", [200, 200], false)];
+            api.createRig(comp, drivers, targets, ["position", "scale"]);
+            activate(comp);
+            var widths = [["narrow", 190], ["wide", 360]];
+            for (var w = 0; w < widths.length; w++) {
+                var ui = newPanel();
+                reselect(ui, comp, [targets[0]]);
+                assertStatus(ui, "2 drivers \u00b7 3 targets.");
+                // Resize the shown window the way a user drag does.
+                ui.win.show();
+                ui.win.size = [widths[w][1], ui.win.size.height];
+                ui.win.layout.resize();
+                var inner = ui.win.size.width;
+                assertTrue(Math.abs(inner - widths[w][1]) <= 2, widths[w][0] + " width did not apply (" + inner + ").");
+                var controls = [ui.setDriversButton, ui.applyButton, ui.secondaryRow, ui.status];
+                for (var c = 0; c < controls.length; c++) {
+                    var bounds = controls[c].bounds;
+                    assertTrue(bounds.left >= 0 && bounds.right <= inner, widths[w][0] + " layout clips a control.");
+                }
+                assertTrue(ui.status.size.width >= inner - 24, widths[w][0] + " status line does not fill the width.");
+                if (selftest && selftest.keepOpen) {
+                    selftest.keepOpen(ui.win, widths[w][0]);
+                    openWindows.pop();
+                }
+            }
         });
 
         if (testsRun !== EXPECTED_TESTS) {
             failed++;
-            results.push("FAIL META - Expected " + EXPECTED_TESTS + " tests but ran " + testsRun + ".");
+            var metaLine = "FAIL META - Expected " + EXPECTED_TESTS + " tests but ran " + testsRun + ".";
+            results.push(metaLine);
+            failureLines.push(metaLine);
         }
     } catch (fatalError) {
         failed++;
-        results.push("FAIL FATAL - " + errorText(fatalError));
+        var fatalLine = "FAIL FATAL - " + errorText(fatalError);
+        results.push(fatalLine);
+        failureLines.push(fatalLine);
     } finally {
+        closeWindows();
+        try { api.setFault(""); } catch (faultError) {}
         try { delete $.global.__PROXRIG_TEST_MODE__; } catch (modeError) {}
         try { delete $.global.__PROXRIG_TEST_API__; } catch (apiError) {}
         try {
-            if (testFolder && failedFixtures.length === 0 && testFolder.numItems === 0) testFolder.remove();
+            if (testFolder && failedFixtures.length === 0) testFolder.remove();
         } catch (folderError) {}
+        // Remove an empty Solids folder that the layer-kind fixtures created.
+        for (var item = app.project.numItems; item >= 1; item--) {
+            try {
+                var candidate = app.project.item(item);
+                if (!rootItemIds[candidate.id] && candidate instanceof FolderItem &&
+                        candidate.name === "Solids" && candidate.numItems === 0) {
+                    candidate.remove();
+                }
+            } catch (solidsError) {}
+        }
         try { if (originalActiveItem) originalActiveItem.openInViewer(); } catch (activeError) {}
         app.endUndoGroup();
     }
 
-    var reportLines = [];
-    reportLines.push(TEST_NAME);
-    reportLines.push("Session: " + sessionId);
-    reportLines.push("After Effects: " + app.version);
-    reportLines.push("Passed: " + passed);
-    reportLines.push("Failed: " + failed);
-    reportLines.push("");
+    var summary = passed + " passed, " + failed + " failed" + (skipped ? ", " + skipped + " skipped" : "") +
+        " (AE " + app.version + ")";
+    var reportLines = [TEST_NAME, "Session: " + sessionId, summary, ""];
     if (failedFixtures.length > 0) {
-        reportLines.push("Failed fixtures preserved in project folder:");
+        reportLines.push("Failed fixtures kept in the project folder " + FIXTURE_PREFIX + sessionId + ":");
         for (var f = 0; f < failedFixtures.length; f++) reportLines.push("- " + failedFixtures[f]);
         reportLines.push("");
     }
     reportLines.push("Results:");
     for (var r = 0; r < results.length; r++) reportLines.push(results[r]);
     reportLines.push("");
-    reportLines.push("Manual checks still required:");
-    reportLines.push("- Docked and floating panel layout at narrow, short, and wide sizes");
-    reportLines.push("- Mouse selection refresh and compact status wording");
-    reportLines.push("- One-step Undo for Create, Update, Bake, and immediate Remove");
-    reportLines.push("- Save/reopen and precomp retiming after Bake");
+    reportLines.push("Manual checks: one-step Undo for each action, docked-panel layout, mouse-driven refresh.");
 
     var reportFile = new File(Folder.temp.fsName + "/ProxRig-SelfTest-" + sessionId + ".txt");
     try {
@@ -676,12 +1258,14 @@
         reportFile.close();
     } catch (reportError) {}
 
-    alert(
-        TEST_NAME + "\n\n" +
-        passed + " passed\n" +
-        failed + " failed\n\n" +
-        (failedFixtures.length > 0 ? "Failed fixtures were preserved.\n\n" : "") +
-        "Report: " + reportFile.fsName
-    );
+    if (unattended) {
+        var skipLines = [];
+        for (var s = 0; s < results.length; s++) if (results[s].indexOf("SKIP") === 0) skipLines.push(results[s]);
+        selftest.report(failed === 0, summary, failureLines.concat(skipLines));
+    } else {
+        alert(TEST_NAME + "\n\n" + summary + "\n\n" +
+            (failedFixtures.length > 0 ? "Failed fixtures were kept.\n\n" : "") +
+            "Report: " + reportFile.fsName);
+    }
 
 })(this);

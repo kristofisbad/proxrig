@@ -26,15 +26,22 @@ node tests/proxrig_smoke.js
 cp 'ProxRig.jsx' /tmp/ProxRig-check.js && node --check /tmp/ProxRig-check.js
 ```
 
-Then inspect changed host code for post-ES3 syntax. For host verification, run
-the self-test in After Effects from WSL:
+The smoke test also guards ES3 syntax, but still inspect changed host code
+for post-ES3 syntax. For host verification, run the unattended self-test in
+After Effects from WSL (ask first when AE is already running; it may hold
+someone's work):
 
 ```bash
-node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs tests/ProxRig-SelfTest.jsx
+node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots <dir> tests/ProxRig-SelfTest.jsx
 ```
 
-The runner needs the harness to follow the unattended `AE_SELFTEST` contract in
-the skill's `references/ae-selftest-runner.md`. Until it does, run the harness
-manually in After Effects with File > Scripts > Run Script File. Update
-`README.md` and `PLAN.md` when user-visible behavior changes. After
+It drives the real panel through `buildPanel(win, host)` and saves narrow and
+wide panel screenshots to `<dir>`; look at them. Install the verified panel
+with:
+
+```bash
+node .claude/skills/ae-extendscript-wsl/scripts/install-ae-tool.mjs ProxRig.jsx
+```
+
+Update `README.md` and `PLAN.md` when user-visible behavior changes. After
 verification, review the diff, commit only task files, and push.

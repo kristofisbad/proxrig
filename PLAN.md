@@ -2,8 +2,8 @@
 
 Current product contract. Git history holds how it got here.
 
-**Status:** v9 is implemented and passes the Node checks. The 35-case in-app
-self-test and a manual check of the compact panel still need a run.
+**Status:** implemented. Last host run: 2026-09-28, After Effects 26.5,
+57 of 57 self-test cases passed, narrow and wide panel screenshots checked.
 
 ## What it does
 
@@ -24,25 +24,41 @@ ProxRig makes target layers react to the nearest of one or more driver layers
   away), Scale adds a percentage of the underlying Scale, Rotate adds degrees
   to Z Rotation, and Opacity adds to underlying Opacity (clamped 0–100).
 - 2D uses the visible-bounds center and 3D uses the anchor with true XYZ
-  distance. Parenting is supported. Missing drivers or guide fall back to the
-  underlying values.
+  distance. Parenting is supported.
+- A missing guide, driver, `Range`, or amount control means no reaction: the
+  property shows its underlying value. There are no hidden default amounts.
 - The rig refuses cameras, lights, locked targets, separated Position (for
   Move), zero-scale parents (for Move), and occupied expression slots.
 - Driver Layer Controls can be re-pointed directly. Changing the driver count
   or the enabled reactions needs Update.
 - Create and Update validate first, are atomic, and are one undo step. Update
-  keeps Range and amount values, keys, and expressions.
+  keeps Range and amount values, keys, and expressions. Unchecking a reaction
+  deletes its amount control.
 - Bake works on one complete rig over the work area, after one confirmation:
   `Bake this reaction over the work area?`. It reduces keys, verifies, refuses
   conflicts with user keys, rolls back on failure, then detaches the rig.
-- Remove runs immediately in one undo step. It clears only exact v9
-  expressions and metadata, deletes unmodified generated controls, and keeps
-  anything with user content.
+- Remove runs immediately in one undo step on any rig the selection resolves
+  to, complete or damaged. It clears only exact v9 expressions and metadata,
+  deletes unmodified generated controls and links that point to the guide,
+  to no layer, or to the target itself, and keeps and detaches anything with
+  user content or ambiguity (duplicate guides, redirected links).
+- AE 26.5 re-points a Layer Control to its own layer when the linked layer is
+  deleted. A self-reference therefore means "deleted": a deleted guide or
+  driver switches the reaction off, and the panel shows `A driver is missing.`
 - Ownership uses exact v9 headers (`// ProxRig:v9`) and metadata
   (`ProxRig:v9;`), never display names. Older rigs, including ProximityField
   ones, get `Old reaction found.` and are never changed.
 - Out of scope: a Response curve, driver identity controls, and migration of
   old rigs.
+
+## Drivers
+
+- Only **Set drivers** changes the set drivers. Selecting a rig never replaces
+  them, and they stay set after Create for the next group of targets.
+- Changing the comp clears them.
+- With a complete rig selected, Update uses the rig's own drivers, unless
+  drivers were set since the last Create or Update. Then the status says
+  `Update to 2 drivers.` and Update uses the set drivers.
 
 ## Panel
 
@@ -50,24 +66,41 @@ ProxRig makes target layers react to the nearest of one or more driver layers
 [ Set drivers ]
 [ ] Move      [x] Scale
 [ ] Rotate    [ ] Opacity
-[ Create ]                ← Update when one complete rig is selected
+[ Create ]                ← Update when a rig is selected
 [ Bake ]  [ Remove ]      ← only for a selected rig
 2 drivers · 3 targets ready.
 ```
 
-Selecting one complete rig syncs the checkboxes. Mixed, damaged, or old
-selections disable mutation. Refresh is event-driven, with no polling.
+Selecting one complete rig syncs the checkboxes and enables Update, Bake, and
+Remove. A damaged rig enables only Remove. Mixed or old selections disable
+mutation. Refresh is event-driven, with no polling.
 
 ## Status messages
 
-`Open a comp.` · `Select drivers.` · `2 drivers set.` · `Select targets.` ·
-`3 targets ready.` · `Reaction created.` · `Reaction updated.` ·
-`Reaction removed.` · `Mixed reactions selected.` · `Old reaction found.`
-Names, skip reasons, and key counts go in the tooltip.
+Context: `Open a comp.` · `Select drivers.` · `2 drivers set.` ·
+`2 drivers · 3 targets ready.` · `2 drivers · 3 targets.` (rig selected) ·
+`Update to 2 drivers.` · `A driver is missing.` · `Damaged reaction selected.` ·
+`Mixed reactions selected.` · `Old reaction found.`
+
+Results: `Reaction created.` · `Reaction updated.` · `Reaction baked.` ·
+`Bake cancelled.` · `Reaction removed.`
+
+Expected refusals show their short reason in the status line (for example
+`Target is locked.`) with no dialog. Only unexpected After Effects errors show
+an alert, with `After Effects error.` in the status line. Names, counts, and
+details go in the tooltip.
 
 ## Tests
 
-- `tests/proxrig_smoke.js` covers ownership, generated controls and their
-  order, reaction math, falloff, 2D and 3D, fallbacks, atomic Create and
-  Update, Bake reduction, Remove, and the panel states.
-- `tests/ProxRig-SelfTest.jsx` covers the same in real AE (35 cases).
+- `tests/proxrig_smoke.js` loads the script's test API in Node. It covers
+  ownership metadata, reaction math, falloff, 2D and 3D, missing-resource
+  and self-reference fallbacks, Bake reduction, refusal errors, balanced undo groups, and no undo
+  group for refused actions, plus source guards (ES3 syntax, no polling, no
+  Null or Solid helpers, ASCII-only ExtendScript, no visible version numbers).
+- `tests/ProxRig-SelfTest.jsx` runs unattended through the `AE_SELFTEST`
+  runner (57 cases). It covers the core API across layer kinds, frame rates,
+  inputs, repeat and cleanup, and forced mid-operation failures in Create,
+  Update, and Bake. It also builds the real panel,
+  drives it with `notify`, and captures narrow and wide screenshots with
+  `--shots`.
+- Manual checks: one-step Undo, docked-panel layout, and mouse-driven refresh.

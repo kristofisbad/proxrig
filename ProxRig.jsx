@@ -1,6 +1,6 @@
-// Run via File > Scripts > Run Script File...
-// Or place in Support Files/Scripts/ScriptUI Panels and restart After Effects.
-// ProxRig v9
+// ProxRig: make layers react to the nearest driver.
+// Run via File > Scripts > Run Script File, or place in
+// Support Files/Scripts/ScriptUI Panels and restart After Effects.
 
 (function ProxRig(thisObj) {
 
@@ -16,28 +16,34 @@
     var CONTROL_NAME = "ProxRig";
     var LINK_NAME = "ProxRig";
     var RANGE_NAME = "Range";
+    var DEFAULT_RANGE = 500;
     var DRIVER_PREFIX = "Driver ";
+    var SLIDER = "ADBE Slider Control";
+    var LAYER_CONTROL = "ADBE Layer Control";
     var MAX_BAKE_SAMPLES = 20000;
     var instanceCounter = 0;
+    var testFault = "";
 
     var PROPERTY_DEFS = [
         {
             id: "position",
             label: "Move",
             effectName: "Move",
-            effectMatchName: "ADBE Slider Control",
+            effectMatchName: SLIDER,
             propertyMatchName: "ADBE Position",
             defaultAmount: 50,
-            tolerance: 0.1
+            tolerance: 0.1,
+            helpTip: "Moves targets toward the nearest driver. Negative values push away."
         },
         {
             id: "scale",
             label: "Scale",
             effectName: "Scale",
-            effectMatchName: "ADBE Slider Control",
+            effectMatchName: SLIDER,
             propertyMatchName: "ADBE Scale",
             defaultAmount: 30,
-            tolerance: 0.05
+            tolerance: 0.05,
+            helpTip: "Adds a percentage of each target's Scale near a driver."
         },
         {
             id: "rotation",
@@ -46,20 +52,35 @@
             effectMatchName: "ADBE Angle Control",
             propertyMatchName: "ADBE Rotate Z",
             defaultAmount: 15,
-            tolerance: 0.1
+            tolerance: 0.1,
+            helpTip: "Adds degrees of rotation near a driver."
         },
         {
             id: "opacity",
             label: "Opacity",
             effectName: "Opacity",
-            effectMatchName: "ADBE Slider Control",
+            effectMatchName: SLIDER,
             propertyMatchName: "ADBE Opacity",
             defaultAmount: -50,
-            tolerance: 0.05
+            tolerance: 0.05,
+            helpTip: "Adds to each target's Opacity near a driver. Negative values fade out."
         }
     ];
 
     // ========== GENERAL HELPERS ==========
+
+    // An expected refusal: the panel shows its message in the status line
+    // without a dialog. Any other error is unexpected and gets an alert.
+    function refuse(message) {
+        var error = new Error(message);
+        error.proxRigRefusal = true;
+        return error;
+    }
+
+    // Test-only seam for forcing a mid-operation failure.
+    function faultPoint(name) {
+        if (testFault === name) throw new Error("Forced test failure at " + name + ".");
+    }
 
     function errorText(error) {
         if (!error) return "Unknown error.";
@@ -85,15 +106,15 @@
         return -1;
     }
 
-    function copyArray(array) {
+    function copyValue(value) {
+        if (!(value instanceof Array)) return value;
         var result = [];
-        for (var i = 0; i < array.length; i++) result.push(array[i]);
+        for (var i = 0; i < value.length; i++) result.push(value[i]);
         return result;
     }
 
-    function copyValue(value) {
-        if (!(value instanceof Array)) return value;
-        return copyArray(value);
+    function countText(count, word) {
+        return count + " " + word + (count === 1 ? "" : "s");
     }
 
     function numberLiteral(value) {
@@ -137,14 +158,6 @@
         return null;
     }
 
-    function selectedPropertyIds(checkboxes) {
-        var ids = [];
-        for (var i = 0; i < checkboxes.length; i++) {
-            if (checkboxes[i].value) ids.push(PROPERTY_DEFS[i].id);
-        }
-        return ids;
-    }
-
     function transformProperty(layer, matchName) {
         try {
             var transform = layer.property("ADBE Transform Group");
@@ -170,7 +183,7 @@
 
     function is3DLayer(layer) {
         try {
-            return isCameraOrLight(layer) || layer.threeDLayer;
+            return !!layer.threeDLayer;
         } catch (error) {
             return false;
         }
@@ -251,54 +264,42 @@
         return result;
     }
 
-    function expressionFirstLine(expression) {
+    // Splits "// ProxRig:v9:<id>:<kind>" into [id, kind], or null.
+    function expressionOwner(expression) {
         var text = String(expression || "");
         var newline = text.indexOf("\n");
-        return newline === -1 ? text : text.substring(0, newline);
+        var first = newline === -1 ? text : text.substring(0, newline);
+        var prefix = EXPRESSION_TAG + ":";
+        if (first.indexOf(prefix) !== 0) return null;
+        var rest = first.substring(prefix.length);
+        var colon = rest.indexOf(":");
+        return colon === -1 ? null : [rest.substring(0, colon), rest.substring(colon + 1)];
     }
 
     function expressionIsOurs(property) {
         try {
-            var expression = String(property.expression || "");
-            return expression.indexOf(EXPRESSION_TAG + ":") === 0;
+            return String(property.expression || "").indexOf(EXPRESSION_TAG + ":") === 0;
         } catch (error) {
             return false;
         }
     }
 
-    function expressionInstanceId(expression) {
-        var first = expressionFirstLine(expression);
-        var prefix = EXPRESSION_TAG + ":";
-        if (first.indexOf(prefix) !== 0) return "";
-        var rest = first.substring(prefix.length);
-        var colon = rest.indexOf(":");
-        return colon === -1 ? "" : rest.substring(0, colon);
-    }
-
-    function expressionKind(expression) {
-        var first = expressionFirstLine(expression);
-        var prefix = EXPRESSION_TAG + ":";
-        if (first.indexOf(prefix) !== 0) return "";
-        var rest = first.substring(prefix.length);
-        var colon = rest.indexOf(":");
-        return colon === -1 ? "" : rest.substring(colon + 1);
-    }
-
     function expressionOwnedBy(expression, instanceId, kind) {
-        return expressionInstanceId(expression) === instanceId && expressionKind(expression) === kind;
+        var owner = expressionOwner(expression);
+        return !!owner && owner[0] === instanceId && owner[1] === kind;
     }
 
     function layerRigId(layer) {
         var data = parseRigLine(layer.comment);
         if (data) return data.id;
+        // Metadata was removed by hand: fall back to the owned expressions.
         var found = "";
         for (var i = 0; i < PROPERTY_DEFS.length; i++) {
             var property = targetProperty(layer, PROPERTY_DEFS[i].id);
-            if (!property) continue;
-            var id = expressionInstanceId(property.expression);
-            if (!id) continue;
-            if (found && found !== id) return "";
-            found = id;
+            var owner = property ? expressionOwner(property.expression) : null;
+            if (!owner) continue;
+            if (found && found !== owner[0]) return "";
+            found = owner[0];
         }
         return found;
     }
@@ -307,10 +308,7 @@
         var controllers = [];
         for (var i = 1; i <= comp.numLayers; i++) {
             var data = parseRigLine(comp.layer(i).comment);
-            if (data && data.id === instanceId &&
-                    data.role === "controller") {
-                controllers.push(comp.layer(i));
-            }
+            if (data && data.id === instanceId && data.role === "controller") controllers.push(comp.layer(i));
         }
         return controllers;
     }
@@ -332,7 +330,7 @@
     }
 
     function instanceExists(comp, instanceId) {
-        return findController(comp, instanceId) !== null || findRigMembers(comp, instanceId).length > 0;
+        return findControllers(comp, instanceId).length > 0 || findRigMembers(comp, instanceId).length > 0;
     }
 
     function newInstanceId(comp) {
@@ -366,8 +364,7 @@
         });
         var lines = splitCommentLines(layer.comment);
         for (var i = 0; i < lines.length; i++) {
-            if ((lines[i].indexOf("ProxRig:v") === 0 &&
-                    lines[i].indexOf(RIG_LINE_PREFIX) !== 0) ||
+            if ((lines[i].indexOf("ProxRig:v") === 0 && lines[i].indexOf(RIG_LINE_PREFIX) !== 0) ||
                     lines[i].indexOf(OLD_CONTROL_PREFIX) === 0 ||
                     lines[i].indexOf(OLD_FIELD_CONTROL_PREFIX) === 0) {
                 found = true;
@@ -377,15 +374,17 @@
     }
 
     function layerHasConflictingOwnedExpression(layer, instanceId) {
-        var found = false;
         for (var i = 0; i < PROPERTY_DEFS.length; i++) {
             var property = targetProperty(layer, PROPERTY_DEFS[i].id);
-            if (!property || !expressionIsOurs(property)) continue;
-            if (!expressionOwnedBy(property.expression, instanceId, PROPERTY_DEFS[i].id)) found = true;
+            if (property && expressionIsOurs(property) &&
+                    !expressionOwnedBy(property.expression, instanceId, PROPERTY_DEFS[i].id)) {
+                return true;
+            }
         }
-        return found;
+        return false;
     }
 
+    // mode: "rig" (one v9 reaction), "old", "mixed", or "new".
     function selectionContext(comp, layers) {
         var ids = selectionRigIds(layers);
         var old = false;
@@ -420,10 +419,7 @@
         var count = 0;
         for (var i = 1; i <= parade.numProperties; i++) {
             var effect = parade.property(i);
-            if (effect.name === name &&
-                    (!matchName || effect.matchName === matchName)) {
-                count++;
-            }
+            if (effect.name === name && (!matchName || effect.matchName === matchName)) count++;
         }
         return count;
     }
@@ -438,6 +434,20 @@
         try { effect.remove(); } catch (error) {}
     }
 
+    function propertyIsAnimated(property) {
+        try {
+            if (property.canSetExpression && String(property.expression || "") !== "") return true;
+        } catch (expressionError) {}
+        try { if (property.numKeys > 0) return true; } catch (keyError) {}
+        return false;
+    }
+
+    function effectIsAnimated(effect) {
+        var property = null;
+        try { property = effect.property(1); } catch (error) {}
+        return !!property && propertyIsAnimated(property);
+    }
+
     function propertyTreeHasUserAnimation(group) {
         if (!group) return false;
         var count = 0;
@@ -446,54 +456,50 @@
             var property = null;
             try { property = group.property(i); } catch (propertyError) {}
             if (!property) continue;
-            try {
-                if (property.canSetExpression && property.expression) return true;
-            } catch (expressionError) {}
-            try { if (property.numKeys > 0) return true; } catch (keyError) {}
-            if (propertyTreeHasUserAnimation(property)) return true;
+            if (propertyIsAnimated(property) || propertyTreeHasUserAnimation(property)) return true;
         }
         return false;
     }
 
+    // Returns N for a "Driver N" Layer Control, otherwise 0.
+    function driverNumber(effect) {
+        if (!effect || effect.matchName !== LAYER_CONTROL || effect.name.indexOf(DRIVER_PREFIX) !== 0) return 0;
+        var suffix = effect.name.substring(DRIVER_PREFIX.length);
+        var number = parseInt(suffix, 10);
+        return number > 0 && String(number) === suffix ? number : 0;
+    }
+
+    // Driver 1, Driver 2, ... up to the first gap.
+    function driverEffects(controller) {
+        var effects = [];
+        for (var i = 1; ; i++) {
+            var effect = findEffect(controller, DRIVER_PREFIX + i, LAYER_CONTROL);
+            if (!effect) break;
+            effects.push(effect);
+        }
+        return effects;
+    }
+
     function generatedControllerEffectKind(effect) {
         if (!effect) return "";
-        if (effect.name === RANGE_NAME &&
-                effect.matchName === "ADBE Slider Control") return RANGE_NAME;
+        if (effect.name === RANGE_NAME && effect.matchName === SLIDER) return RANGE_NAME;
         for (var i = 0; i < PROPERTY_DEFS.length; i++) {
             if (effect.name === PROPERTY_DEFS[i].effectName &&
                     effect.matchName === PROPERTY_DEFS[i].effectMatchName) {
                 return effect.name;
             }
         }
-        if (effect.name.indexOf(DRIVER_PREFIX) === 0 &&
-                effect.matchName === "ADBE Layer Control") {
-            var suffix = effect.name.substring(DRIVER_PREFIX.length);
-            var number = parseInt(suffix, 10);
-            if (number > 0 && String(number) === suffix) return effect.name;
-        }
-        return "";
+        return driverNumber(effect) > 0 ? effect.name : "";
     }
 
-    function driverControlNumber(effect, prefix) {
-        if (!effect || effect.matchName !== "ADBE Layer Control" ||
-                effect.name.indexOf(prefix) !== 0) {
-            return 0;
-        }
-        var suffix = effect.name.substring(prefix.length);
-        var number = parseInt(suffix, 10);
-        return number > 0 && String(number) === suffix ? number : 0;
-    }
-
+    // True when Driver controls run 1..N with no gaps or duplicates.
     function driverControlSequenceIsSafe(controller) {
         var effects = effectParade(controller);
         if (!effects) return true;
         var counts = [];
         var maximum = 0;
         for (var i = 1; i <= effects.numProperties; i++) {
-            var number = driverControlNumber(
-                effects.property(i),
-                DRIVER_PREFIX
-            );
+            var number = driverNumber(effects.property(i));
             if (number > 0) {
                 counts[number] = (counts[number] || 0) + 1;
                 maximum = Math.max(maximum, number);
@@ -505,24 +511,9 @@
         return true;
     }
 
-    function generatedEffectHasUserAnimation(effect) {
-        var kind = generatedControllerEffectKind(effect);
-        if (!kind) return false;
-        var property = null;
-        try { property = effect.property(1); } catch (propertyError) {}
-        if (!property) return false;
-        try {
-            if (property.canSetExpression && property.expression) return true;
-        } catch (expressionError) {}
-        try { if (property.numKeys > 0) return true; } catch (keyError) {}
-        return false;
-    }
-
     function controllerHasUserContent(controller) {
         if (!controller) return false;
-        if (stripRigLine(controller.comment).replace(/^\s+|\s+$/g, "") !== "") {
-            return true;
-        }
+        if (stripRigLine(controller.comment).replace(/^\s+|\s+$/g, "") !== "") return true;
         try {
             var markers = controller.property("ADBE Marker");
             if (markers && markers.numKeys > 0) return true;
@@ -536,27 +527,17 @@
             if (masks && masks.numProperties > 0) return true;
         } catch (maskError) {}
         var effects = effectParade(controller);
-        var seenKinds = {};
         if (effects) {
             if (!driverControlSequenceIsSafe(controller)) return true;
-            for (var effectIndex = 1;
-                    effectIndex <= effects.numProperties;
-                    effectIndex++) {
-                var kind = generatedControllerEffectKind(
-                    effects.property(effectIndex)
-                );
-                if (!kind || seenKinds[kind]) return true;
-                if (generatedEffectHasUserAnimation(
-                        effects.property(effectIndex)
-                    )) {
-                    return true;
-                }
+            var seenKinds = {};
+            for (var i = 1; i <= effects.numProperties; i++) {
+                var effect = effects.property(i);
+                var kind = generatedControllerEffectKind(effect);
+                if (!kind || seenKinds[kind] || effectIsAnimated(effect)) return true;
                 seenKinds[kind] = true;
             }
         }
-        return propertyTreeHasUserAnimation(
-            controller.property("ADBE Transform Group")
-        );
+        return propertyTreeHasUserAnimation(controller.property("ADBE Transform Group"));
     }
 
     function uniqueLayerName(comp, base) {
@@ -591,7 +572,7 @@
 
     function addNamedEffect(layer, matchName, name) {
         var parade = effectParade(layer);
-        if (!parade) throw new Error(layer.name + " cannot hold the controls needed by ProxRig.");
+        if (!parade) throw refuse(layer.name + " can't hold ProxRig controls.");
         var effect = parade.addProperty(matchName);
         effect.name = name;
         return effect;
@@ -599,12 +580,8 @@
 
     function ensureEffect(layer, name, matchName, defaultValue, addedNames) {
         var effect = findEffect(layer, name, matchName);
-        var sameName = findEffect(layer, name, null);
-        if (!effect && sameName) {
-            throw new Error(
-                "The ProxRig guide contains an incompatible \"" + name +
-                "\" control. Rename or remove that user control first."
-            );
+        if (!effect && findEffect(layer, name, null)) {
+            throw refuse("The guide has an incompatible \"" + name + "\" control.");
         }
         if (!effect) {
             effect = addNamedEffect(layer, matchName, name);
@@ -616,57 +593,25 @@
 
     function validateDriverControls(controller) {
         if (!driverControlSequenceIsSafe(controller)) {
-            throw new Error(
-                "The ProxRig guide has duplicate or missing Driver controls. " +
-                "Remove the extra control or rebuild this damaged reaction."
-            );
+            throw refuse("The guide has duplicate or missing Driver controls.");
         }
-        var effects = effectParade(controller);
-        if (!effects) return;
-        for (var i = 1; i <= effects.numProperties; i++) {
-            var effect = effects.property(i);
-            if (driverControlNumber(effect, DRIVER_PREFIX) === 0) continue;
-            var property = effect.property(1);
-            if (property.numKeys > 0 ||
-                    String(property.expression || "") !== "") {
-                throw new Error(
-                    "Driver connections are animated. Remove those keys or " +
-                    "expressions before changing this reaction."
-                );
-            }
+        var effects = driverEffects(controller);
+        for (var i = 0; i < effects.length; i++) {
+            if (effectIsAnimated(effects[i])) throw refuse("The guide's Driver controls are animated.");
         }
     }
 
-    function validateUpdateControlIdentity(
-        controller,
-        members,
-        instanceId
-    ) {
+    function validateUpdateControlIdentity(controller, members, instanceId) {
         var names = [RANGE_NAME];
-        for (var p = 0; p < PROPERTY_DEFS.length; p++) {
-            names.push(PROPERTY_DEFS[p].effectName);
-        }
+        for (var p = 0; p < PROPERTY_DEFS.length; p++) names.push(PROPERTY_DEFS[p].effectName);
         for (var n = 0; n < names.length; n++) {
             if (effectMatchCount(controller, names[n], null) > 1) {
-                throw new Error(
-                    "The ProxRig guide contains duplicate \"" + names[n] +
-                    "\" controls. Rename the extra control before updating."
-                );
+                throw refuse("The guide has duplicate \"" + names[n] + "\" controls.");
             }
         }
         for (var i = 0; i < members.length; i++) {
-            var data = parseRigLine(members[i].comment);
-            var linkName = data && data.link ? data.link :
-                linkNameFromOwnedExpression(members[i], instanceId);
-            if (linkName && effectMatchCount(
-                    members[i],
-                    linkName,
-                    "ADBE Layer Control"
-                ) > 1) {
-                throw new Error(
-                    members[i].name + " contains duplicate ProxRig " +
-                    "connections. Rename the extra control before updating."
-                );
+            if (effectMatchCount(members[i], targetLinkName(members[i], instanceId), LAYER_CONTROL) > 1) {
+                throw refuse(members[i].name + " has duplicate ProxRig links.");
             }
         }
     }
@@ -685,25 +630,43 @@
         return null;
     }
 
+    // AE 26.5 re-points a Layer Control to its own layer when the linked
+    // layer is deleted, so a self-reference means "deleted".
     function controllerDrivers(controller, comp) {
+        var effects = driverEffects(controller);
         var drivers = [];
-        for (var i = 1; ; i++) {
-            var effect = findEffect(controller, DRIVER_PREFIX + i, "ADBE Layer Control");
-            if (!effect) break;
-            var layer = layerFromControl(effect, comp);
-            if (layer && !isCameraOrLight(layer)) drivers.push(layer);
+        for (var i = 0; i < effects.length; i++) {
+            var layer = layerFromControl(effects[i], comp);
+            if (layer && !isCameraOrLight(layer) && !sameLayer(layer, controller)) drivers.push(layer);
         }
         return drivers;
     }
 
     function driverControlSnapshot(controller) {
+        var effects = driverEffects(controller);
         var snapshot = [];
-        for (var i = 1; ; i++) {
-            var effect = findEffect(controller, DRIVER_PREFIX + i, "ADBE Layer Control");
-            if (!effect) break;
-            snapshot.push({ name: effect.name, value: effect.property(1).value });
+        for (var i = 0; i < effects.length; i++) {
+            snapshot.push({ name: effects[i].name, value: effects[i].property(1).value });
         }
         return snapshot;
+    }
+
+    // Removes Driver controls numbered from `first` upward. References are
+    // reacquired by name because removal invalidates held effect objects.
+    function removeDriverControlsFrom(controller, first) {
+        for (var i = first; ; i++) {
+            var effect = findEffect(controller, DRIVER_PREFIX + i, LAYER_CONTROL);
+            if (!effect) break;
+            effect.remove();
+        }
+    }
+
+    function restoreDriverControls(controller, snapshot) {
+        removeDriverControlsFrom(controller, 1);
+        for (var i = 0; i < snapshot.length; i++) {
+            var restored = addNamedEffect(controller, LAYER_CONTROL, snapshot[i].name);
+            restored.property(1).setValue(snapshot[i].value);
+        }
     }
 
     function effectOrderSnapshot(controller) {
@@ -717,7 +680,7 @@
                 var earlier = effects.property(previous);
                 if (earlier.name === effect.name && earlier.matchName === effect.matchName) occurrence++;
             }
-            snapshot.push({name: effect.name, matchName: effect.matchName, occurrence: occurrence});
+            snapshot.push({ name: effect.name, matchName: effect.matchName, occurrence: occurrence });
         }
         return snapshot;
     }
@@ -738,102 +701,76 @@
 
     function restoreEffectOrder(controller, snapshot) {
         for (var i = snapshot.length - 1; i >= 0; i--) {
-            var effect = findEffectOccurrence(
-                controller,
-                snapshot[i].name,
-                snapshot[i].matchName,
-                snapshot[i].occurrence
-            );
+            var effect = findEffectOccurrence(controller, snapshot[i].name,
+                snapshot[i].matchName, snapshot[i].occurrence);
             if (effect) effect.moveTo(1);
         }
     }
 
-    function restoreDriverControls(controller, snapshot) {
-        var i;
-        for (i = 1; ; i++) {
-            var current = findEffect(controller, DRIVER_PREFIX + i, "ADBE Layer Control");
-            if (!current) break;
-            current.remove();
-        }
-        for (i = 0; i < snapshot.length; i++) {
-            var restored = addNamedEffect(controller, "ADBE Layer Control", snapshot[i].name);
-            restored.property(1).setValue(snapshot[i].value);
-        }
-    }
-
-    function moveEffectTo(effect, index) {
-        try { effect.moveTo(index); } catch (error) {
-            throw new Error("After Effects could not order the ProxRig guide controls safely.");
-        }
-    }
-
     function orderControllerEffects(controller, propertyIds, driverCount) {
-        var ordered = [{name: RANGE_NAME, matchName: "ADBE Slider Control"}];
+        var ordered = [{ name: RANGE_NAME, matchName: SLIDER }];
         var i;
         for (i = 0; i < propertyIds.length; i++) {
             var definition = propertyDef(propertyIds[i]);
-            ordered.push({name: definition.effectName, matchName: definition.effectMatchName});
+            ordered.push({ name: definition.effectName, matchName: definition.effectMatchName });
         }
-        for (i = 1; i <= driverCount; i++) {
-            ordered.push({name: DRIVER_PREFIX + i, matchName: "ADBE Layer Control"});
-        }
+        for (i = 1; i <= driverCount; i++) ordered.push({ name: DRIVER_PREFIX + i, matchName: LAYER_CONTROL });
+        // Move each control to the top in reverse order, reacquiring every
+        // reference because moveTo invalidates the others.
         for (i = ordered.length - 1; i >= 0; i--) {
-            moveEffectTo(
-                findEffect(controller, ordered[i].name, ordered[i].matchName),
-                1
-            );
+            try {
+                findEffect(controller, ordered[i].name, ordered[i].matchName).moveTo(1);
+            } catch (error) {
+                throw new Error("After Effects could not order the guide controls.");
+            }
         }
     }
 
     function ensureControllerEffects(controller, drivers, propertyIds, addedNames) {
-        ensureEffect(controller, RANGE_NAME, "ADBE Slider Control", 500, addedNames);
+        ensureEffect(controller, RANGE_NAME, SLIDER, DEFAULT_RANGE, addedNames);
         var i;
         for (i = 0; i < propertyIds.length; i++) {
             var definition = propertyDef(propertyIds[i]);
-            ensureEffect(
-                controller,
-                definition.effectName,
-                definition.effectMatchName,
-                definition.defaultAmount,
-                addedNames
-            );
+            ensureEffect(controller, definition.effectName, definition.effectMatchName,
+                definition.defaultAmount, addedNames);
         }
         for (i = 0; i < drivers.length; i++) {
-            var driverEffect = ensureEffect(
-                controller,
-                DRIVER_PREFIX + (i + 1),
-                "ADBE Layer Control",
-                undefined,
-                addedNames
-            );
-            setLayerControl(driverEffect, drivers[i]);
+            setLayerControl(ensureEffect(controller, DRIVER_PREFIX + (i + 1), LAYER_CONTROL, undefined, addedNames),
+                drivers[i]);
         }
-        for (i = drivers.length + 1; ; i++) {
-            var obsoleteDriver = findEffect(controller, DRIVER_PREFIX + i, "ADBE Layer Control");
-            if (!obsoleteDriver) break;
-            obsoleteDriver.remove();
-        }
+        removeDriverControlsFrom(controller, drivers.length + 1);
         orderControllerEffects(controller, propertyIds, drivers.length);
     }
 
-    function ensureTargetLink(layer, controller, data, addedNames) {
-        var name = data && data.link ? data.link : "";
-        var effect = name ? findEffect(layer, name, "ADBE Layer Control") : null;
+    // The target's link name from metadata, or from its owned expression when
+    // the metadata was removed by hand.
+    function targetLinkName(layer, instanceId) {
+        var data = parseRigLine(layer.comment);
+        if (data && data.link) return data.link;
+        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
+            var property = targetProperty(layer, PROPERTY_DEFS[i].id);
+            if (!property || !expressionOwnedBy(property.expression, instanceId, PROPERTY_DEFS[i].id)) continue;
+            var expression = String(property.expression || "");
+            var token = 'effect("';
+            var start = expression.indexOf(token);
+            if (start === -1) continue;
+            start += token.length;
+            var end = expression.indexOf('")(1)', start);
+            if (end > start) return expression.substring(start, end);
+        }
+        return "";
+    }
+
+    function ensureTargetLink(layer, controller, name, addedLinks) {
+        var effect = name ? findEffect(layer, name, LAYER_CONTROL) : null;
         if (!effect) {
             name = uniqueEffectName(layer, LINK_NAME);
-            effect = addNamedEffect(layer, "ADBE Layer Control", name);
-            if (addedNames) addedNames.push({ layer: layer, name: name });
+            effect = addNamedEffect(layer, LAYER_CONTROL, name);
+            addedLinks.push({ layer: layer, name: name });
         } else {
-            var linkProperty = effect.property(1);
-            if (linkProperty.numKeys > 0 ||
-                    String(linkProperty.expression || "") !== "") {
-                throw new Error(layer.name +
-                    " has an animated or expression-controlled ProxRig connection. Update did not overwrite it.");
-            }
-            var linkedLayer = layerFromControl(effect, layer.containingComp);
-            if (!sameLayer(linkedLayer, controller)) {
-                throw new Error(layer.name +
-                    " has a changed ProxRig connection. Restore it or Remove the reaction before updating.");
+            if (effectIsAnimated(effect)) throw refuse(layer.name + " has an animated ProxRig link.");
+            if (!sameLayer(layerFromControl(effect, layer.containingComp), controller)) {
+                throw refuse(layer.name + " has a changed ProxRig link.");
             }
         }
         setLayerControl(effect, controller);
@@ -850,8 +787,8 @@
         var rect;
         try { rect = layer.sourceRectAtTime(time, false); } catch (error) { return [0, 0, 0]; }
         if (!rect) return [0, 0, 0];
-        var anchor = copyValue(transformProperty(layer, "ADBE Anchor Point").valueAtTime(time, true));
-        var scale = copyValue(transformProperty(layer, "ADBE Scale").valueAtTime(time, true));
+        var anchor = transformProperty(layer, "ADBE Anchor Point").valueAtTime(time, true);
+        var scale = transformProperty(layer, "ADBE Scale").valueAtTime(time, true);
         var rotation = transformProperty(layer, "ADBE Rotate Z").valueAtTime(time, true);
         var dx = rect.left + rect.width / 2 - anchor[0];
         var dy = rect.top + rect.height / 2 - anchor[1];
@@ -885,25 +822,27 @@
 
     // Distance is true XYZ distance. A 2D point is deliberately padded with
     // Z=0, while 3D targets use their anchor point rather than source bounds.
+    // Any missing guide, control, or driver returns the underlying value.
     function buildExpression(config) {
+        var unmove = config.kind !== "position" && config.hasMove;
         var lines = [];
         lines.push(EXPRESSION_TAG + ":" + config.instanceId + ":" + config.kind);
-        lines.push("var base=value,C=null;");
-        lines.push('try{C=effect("' + escapeExpressionString(config.linkName) + '")(1);if(C&&!C.effect)C=thisComp.layer(C);}catch(e){C=null;}');
         lines.push("function cl(v,a,b){return Math.max(a,Math.min(b,v));}");
         lines.push("function xyz(v){return [v[0],v[1],v.length>2?v[2]:0];}");
         lines.push("function center(L){try{if(!L.hasVideo)return null;var a=L.anchorPoint;if(a.length>2)return xyz(L.toWorld(a));var r=L.sourceRectAtTime(time,false),c=[r.left+r.width/2,r.top+r.height/2,0];return xyz(L.toWorld(c));}catch(e){return null;}}");
         lines.push("function fall(d,r){var u=cl(d/r,0,1);return 1-u*u;}");
         lines.push("function near(q,pts){var bi=-1,bd=1e100;for(var n=0;n<pts.length;n++){var x=pts[n][0]-q[0],y=pts[n][1]-q[1],z=pts[n][2]-q[2],d=Math.sqrt(x*x+y*y+z*z);if(d<bd){bd=d;bi=n;}}return [bi,bd];}");
-        if (config.kind !== "position") {
-            // Other properties see the evaluated Position. Reverse a valid
-            // owned Move result so every reaction measures the same base center.
+        if (unmove) {
+            // Other reactions see the evaluated Position. Reverse the owned
+            // Move result so every reaction measures the same base center.
             lines.push("function unmove(q,pts,r,a){if(!q||!pts.length||Math.abs(a)<0.000001)return q;var out=null,oe=1e100;for(var j=0;j<pts.length;j++){var g=[q[0],q[1],q[2]];for(var k=0;k<20;k++){var x=pts[j][0]-g[0],y=pts[j][1]-g[1],z=pts[j][2]-g[2],d=Math.sqrt(x*x+y*y+z*z),f=fall(d,r),ng=d>0.000001?[q[0]-x/d*f*a,q[1]-y/d*f*a,q[2]-z/d*f*a]:[q[0],q[1],q[2]],ch=Math.sqrt((ng[0]-g[0])*(ng[0]-g[0])+(ng[1]-g[1])*(ng[1]-g[1])+(ng[2]-g[2])*(ng[2]-g[2]));g=ng;if(ch<0.0001)break;}var h=near(g,pts);if(h[0]===j){x=pts[j][0]-g[0];y=pts[j][1]-g[1];z=pts[j][2]-g[2];d=Math.sqrt(x*x+y*y+z*z);f=fall(d,r);var px=g[0],py=g[1],pz=g[2];if(d>0.000001){px+=x/d*f*a;py+=y/d*f*a;pz+=z/d*f*a;}var e=Math.sqrt((px-q[0])*(px-q[0])+(py-q[1])*(py-q[1])+(pz-q[2])*(pz-q[2]));if(e<oe&&e<0.01){oe=e;out=g;}}}return out||q;}");
         }
-        lines.push("if(!C){base;}else{");
-        lines.push("var R=500,amt=" + numberLiteral(config.defaultAmount) + ";");
-        lines.push("try{R=Math.max(0.001,C.effect(\"" + RANGE_NAME + "\")(1));}catch(e){}");
-        lines.push("try{amt=C.effect(\"" + escapeExpressionString(config.amountName) + "\")(1);}catch(e){}");
+        lines.push("function react(base){");
+        lines.push('var C=null;try{C=effect("' + escapeExpressionString(config.linkName) + '")(1);if(C&&!C.effect)C=thisComp.layer(C);}catch(e){C=null;}');
+        // A deleted guide or driver reads as the control's own layer.
+        lines.push("if(!C||C.index===thisLayer.index)return base;");
+        lines.push('var R,amt;try{R=Math.max(0.001,C.effect("' + RANGE_NAME + '")(1));amt=C.effect("' +
+            escapeExpressionString(config.amountName) + '")(1);}catch(e){return base;}');
         if (config.kind === "position") {
             lines.push("var anchor=thisLayer.hasParent?xyz(thisLayer.parent.toWorld(base)):xyz(base);");
         } else {
@@ -912,30 +851,24 @@
         lines.push("var off=[" + numberLiteral(config.offset[0]) + "," + numberLiteral(config.offset[1]) + "," + numberLiteral(config.offset[2]) + "];");
         lines.push("var ov=off;try{if(thisLayer.hasParent)ov=xyz(thisLayer.parent.toWorldVec(off));}catch(e){}");
         lines.push("var me=anchor?[anchor[0]+ov[0],anchor[1]+ov[1],anchor[2]+ov[2]]:null;");
-        lines.push("var pts=[];for(var i=1;i<=" + config.driverCount + ";i++){try{var L=C.effect(\"" + DRIVER_PREFIX + "\"+i)(1);if(L&&!L.toWorld)L=thisComp.layer(L);var p=center(L);if(p)pts.push(p);}catch(e){}}");
-        if (config.kind !== "position") {
-            lines.push("try{me=unmove(me,pts,R,C.effect(\"Move\")(1));}catch(e){}");
-        }
-        lines.push("var hit=me?near(me,pts):[-1,1e100],nearest=hit[0]>=0?pts[hit[0]]:null,best=hit[1];");
-        lines.push("if(!nearest){base;}else{");
-        lines.push("var strength=fall(best,R);");
+        lines.push("var pts=[];for(var i=1;i<=" + config.driverCount + ";i++){try{var L=C.effect(\"" + DRIVER_PREFIX + "\"+i)(1);if(L&&!L.toWorld)L=thisComp.layer(L);if(L.index===C.index)continue;var p=center(L);if(p)pts.push(p);}catch(e){}}");
+        if (unmove) lines.push('try{me=unmove(me,pts,R,C.effect("Move")(1));}catch(e){}');
+        lines.push("var hit=me?near(me,pts):[-1,1e100];if(hit[0]<0)return base;");
+        lines.push("var nearest=pts[hit[0]],best=hit[1],strength=fall(best,R);");
         if (config.kind === "position") {
             lines.push("var dx=0,dy=0,dz=0;if(best>0.000001){dx=(nearest[0]-me[0])/best;dy=(nearest[1]-me[1])/best;dz=(nearest[2]-me[2])/best;}");
             lines.push("var world=[anchor[0]+dx*strength*amt,anchor[1]+dy*strength*amt,anchor[2]+dz*strength*amt];");
-            if (config.dimensions === 3) {
-                lines.push("thisLayer.hasParent?thisLayer.parent.fromWorld(world):world;");
-            } else {
-                lines.push("if(thisLayer.hasParent){var local=thisLayer.parent.fromWorld(world);[local[0],local[1]];}else{[world[0],world[1]];}");
-            }
+            lines.push("var local=thisLayer.hasParent?thisLayer.parent.fromWorld(world):world;");
+            lines.push(config.dimensions === 3 ? "return local;" : "return [local[0],local[1]];");
         } else if (config.kind === "scale") {
-            lines.push("var factor=1+strength*amt/100,out=[];for(var s=0;s<base.length;s++)out.push(base[s]*factor);out;");
+            lines.push("var factor=1+strength*amt/100,out=[];for(var s=0;s<base.length;s++)out.push(base[s]*factor);return out;");
         } else if (config.kind === "opacity") {
-            lines.push("cl(base+strength*amt,0,100);");
+            lines.push("return cl(base+strength*amt,0,100);");
         } else {
-            lines.push("base+strength*amt;");
+            lines.push("return base+strength*amt;");
         }
         lines.push("}");
-        lines.push("}");
+        lines.push("react(value);");
         return lines.join("\n");
     }
 
@@ -947,52 +880,61 @@
         if (error) throw new Error(error);
     }
 
+    function applyReaction(property, id, instanceId, linkName, propertyIds, driverCount, offset) {
+        var definition = propertyDef(id);
+        setAndValidateExpression(property, buildExpression({
+            instanceId: instanceId,
+            kind: id,
+            linkName: linkName,
+            amountName: definition.effectName,
+            hasMove: arrayIndexOf(propertyIds, "position") !== -1,
+            driverCount: driverCount,
+            dimensions: property.value.length === 3 ? 3 : 2,
+            offset: offset
+        }));
+    }
+
     // ========== VALIDATION ==========
 
     function validateDrivers(comp, drivers) {
-        if (!drivers || drivers.length === 0) throw new Error("Set at least one driver first.");
+        if (!drivers || drivers.length === 0) throw refuse("Set drivers first.");
         for (var i = 0; i < drivers.length; i++) {
-            try {
-                if (drivers[i].containingComp.id !== comp.id) throw new Error();
-            } catch (compError) {
-                throw new Error("A saved driver is no longer in this composition.");
-            }
-            if (isCameraOrLight(drivers[i])) {
-                throw new Error(drivers[i].name + " cannot be a driver because After Effects Layer Controls cannot link cameras or lights.");
-            }
+            var inComp = false;
+            try { inComp = drivers[i].containingComp.id === comp.id; } catch (compError) {}
+            if (!inComp) throw refuse("A driver was deleted. Set drivers again.");
+            if (isCameraOrLight(drivers[i])) throw refuse(drivers[i].name + " can't be a driver.");
             var data = parseRigLine(drivers[i].comment);
-            if (data && data.role === "controller") throw new Error("A ProxRig guide cannot be used as a driver.");
+            if (data && data.role === "controller") throw refuse("A ProxRig guide can't be a driver.");
         }
     }
 
     function validateTarget(layer, drivers, propertyIds, instanceId, time) {
-        if (layer.locked) throw new Error(layer.name + " is locked.");
-        if (isCameraOrLight(layer)) throw new Error(layer.name + " cannot be a target. ProxRig supports visual AV layers only.");
-        if (layerInArray(drivers, layer)) throw new Error(layer.name + " is both a driver and a target.");
+        if (layer.locked) throw refuse(layer.name + " is locked.");
+        if (isCameraOrLight(layer)) throw refuse(layer.name + " can't be a target.");
+        if (layerInArray(drivers, layer)) throw refuse(layer.name + " is a driver and a target.");
         var existingId = layerRigId(layer);
-        if (existingId && existingId !== instanceId) throw new Error(layer.name + " already belongs to another ProxRig reaction.");
-        if (layerHasConflictingOwnedExpression(layer, instanceId)) {
-            throw new Error(layer.name + " has an older or damaged ProxRig reaction. Keep or remove it before recreating.");
-        }
+        if (existingId && existingId !== instanceId) throw refuse(layer.name + " belongs to another reaction.");
+        if (layerHasConflictingOwnedExpression(layer, instanceId)) throw refuse(layer.name + " has a damaged reaction.");
         var parade = effectParade(layer);
         var canAdd = false;
-        try { canAdd = parade && parade.canAddProperty("ADBE Layer Control"); } catch (error) {}
+        try { canAdd = parade && parade.canAddProperty(LAYER_CONTROL); } catch (error) {}
         var data = parseRigLine(layer.comment);
-        var link = data && data.link ? findEffect(layer, data.link, "ADBE Layer Control") : null;
-        if (!link && !canAdd) throw new Error(layer.name + " cannot hold the connection needed by ProxRig.");
+        var link = data && data.link ? findEffect(layer, data.link, LAYER_CONTROL) : null;
+        if (!link && !canAdd) throw refuse(layer.name + " can't hold the ProxRig link.");
         for (var i = 0; i < propertyIds.length; i++) {
+            var label = propertyDef(propertyIds[i]).label;
             var property = targetProperty(layer, propertyIds[i]);
-            if (!property || !property.canSetExpression) throw new Error(layer.name + " cannot react with " + propertyDef(propertyIds[i]).label + ".");
+            if (!property || !property.canSetExpression) throw refuse(layer.name + " can't react with " + label + ".");
             if (propertyIds[i] === "position" && property.dimensionsSeparated) {
-                throw new Error(layer.name + " uses separated Position dimensions. Join them before creating a Position reaction.");
+                throw refuse(layer.name + " has separated Position.");
             }
             var expression = String(property.expression || "");
             if (expression && !expressionOwnedBy(expression, instanceId, propertyIds[i])) {
-                throw new Error(layer.name + " already has a user expression on " + propertyDef(propertyIds[i]).label + ".");
+                throw refuse(layer.name + " has a " + label + " expression.");
             }
         }
         if (arrayIndexOf(propertyIds, "position") !== -1 && !parentScaleIsInvertible(layer, time)) {
-            throw new Error(layer.name + " has a parent with 0% Scale, so its Position cannot be solved safely.");
+            throw refuse(layer.name + " has a parent at 0% Scale.");
         }
     }
 
@@ -1015,22 +957,20 @@
     }
 
     function selectLayers(comp, layers) {
-        for (var i = 1; i <= comp.numLayers; i++) comp.layer(i).selected = false;
+        for (var i = 1; i <= comp.numLayers; i++) {
+            try { comp.layer(i).selected = false; } catch (deselectError) {}
+        }
         for (i = 0; i < layers.length; i++) {
             try { layers[i].selected = true; } catch (error) {}
         }
-    }
-
-    function selectController(comp, controller) {
-        selectLayers(comp, [controller]);
     }
 
     // ========== CREATE / UPDATE ==========
 
     function createRig(comp, drivers, targets, propertyIds) {
         validateDrivers(comp, drivers);
-        if (!targets || targets.length === 0) throw new Error("Select at least one target layer after setting the drivers.");
-        if (!propertyIds || propertyIds.length === 0) throw new Error("Choose at least one reaction.");
+        if (!targets || targets.length === 0) throw refuse("Select targets.");
+        if (!propertyIds || propertyIds.length === 0) throw refuse("Choose at least one reaction.");
         var instanceId = newInstanceId(comp);
         var i;
         var p;
@@ -1052,21 +992,10 @@
                 ensureControllerEffects(controller, drivers, propertyIds, null);
                 for (i = 0; i < targets.length; i++) {
                     var offset = twoDVisibleCenterOffset(targets[i], comp.time);
-                    var linkName = ensureTargetLink(targets[i], controller, null, addedLinks);
+                    var linkName = ensureTargetLink(targets[i], controller, "", addedLinks);
                     for (p = 0; p < propertyIds.length; p++) {
-                        var definition = propertyDef(propertyIds[p]);
-                        var property = targetProperty(targets[i], propertyIds[p]);
-                        var dimensions = property.value.length === 3 ? 3 : 2;
-                        setAndValidateExpression(property, buildExpression({
-                            instanceId: instanceId,
-                            kind: propertyIds[p],
-                            linkName: linkName,
-                            amountName: definition.effectName,
-                            defaultAmount: definition.defaultAmount,
-                            driverCount: drivers.length,
-                            dimensions: dimensions,
-                            offset: offset
-                        }));
+                        applyReaction(targetProperty(targets[i], propertyIds[p]), propertyIds[p],
+                            instanceId, linkName, propertyIds, drivers.length, offset);
                     }
                     writeRigData(targets[i], {
                         id: instanceId,
@@ -1075,14 +1004,17 @@
                         props: propertyIds,
                         offset: offset
                     });
+                    faultPoint("create");
                 }
-                selectController(comp, controller);
+                selectLayers(comp, [controller]);
             } catch (error) {
                 for (var s = snapshots.length - 1; s >= 0; s--) restorePropertySnapshot(snapshots[s]);
                 for (var c = 0; c < originalComments.length; c++) {
                     try { originalComments[c].layer.comment = originalComments[c].comment; } catch (commentError) {}
                 }
-                for (var a = 0; a < addedLinks.length; a++) removeEffect(findEffect(addedLinks[a].layer, addedLinks[a].name, "ADBE Layer Control"));
+                for (var a = 0; a < addedLinks.length; a++) {
+                    removeEffect(findEffect(addedLinks[a].layer, addedLinks[a].name, LAYER_CONTROL));
+                }
                 try { if (controller) controller.remove(); } catch (controllerError) {}
                 throw error;
             }
@@ -1091,22 +1023,16 @@
     }
 
     function updateRig(comp, instanceId, drivers, propertyIds) {
-        var controllerCopies = findControllers(comp, instanceId);
-        if (controllerCopies.length > 1) {
-            throw new Error(
-                "This ProxRig reaction has duplicate guide layers. " +
-                "Use Remove to detach the ambiguous copies safely."
-            );
-        }
-        var controller = controllerCopies.length === 1 ?
-            controllerCopies[0] : null;
+        var controllers = findControllers(comp, instanceId);
+        if (controllers.length > 1) throw refuse("This reaction has duplicate guides. Use Remove.");
+        if (controllers.length === 0) throw refuse("The guide is missing. Use Remove.");
+        var controller = controllers[0];
         var members = findRigMembers(comp, instanceId);
-        if (!controller) throw new Error("The ProxRig guide is missing. This reaction cannot be updated.");
-        if (members.length === 0) throw new Error("No targets remain in this ProxRig reaction.");
+        if (members.length === 0) throw refuse("No targets remain. Use Remove.");
         validateDrivers(comp, drivers);
         validateDriverControls(controller);
         validateUpdateControlIdentity(controller, members, instanceId);
-        if (!propertyIds || propertyIds.length === 0) throw new Error("Choose at least one reaction.");
+        if (!propertyIds || propertyIds.length === 0) throw refuse("Choose at least one reaction.");
         var i;
         var p;
         for (i = 0; i < members.length; i++) validateTarget(members[i], drivers, propertyIds, instanceId, comp.time);
@@ -1127,28 +1053,16 @@
                 if (wasLocked) controller.locked = false;
                 ensureControllerEffects(controller, drivers, propertyIds, addedControls);
                 for (i = 0; i < members.length; i++) {
-                    var data = parseRigLine(members[i].comment);
-                    if (!data) {
-                        var recoveredLink = linkNameFromOwnedExpression(members[i], instanceId);
-                        if (recoveredLink) data = { link: recoveredLink };
-                    }
                     var offset = twoDVisibleCenterOffset(members[i], comp.time);
-                    var linkName = ensureTargetLink(members[i], controller, data, addedLinks);
+                    var linkName = ensureTargetLink(members[i], controller,
+                        targetLinkName(members[i], instanceId), addedLinks);
                     for (p = 0; p < PROPERTY_DEFS.length; p++) {
                         var id = PROPERTY_DEFS[p].id;
                         var property = targetProperty(members[i], id);
                         if (!property) continue;
                         if (arrayIndexOf(propertyIds, id) !== -1) {
-                            setAndValidateExpression(property, buildExpression({
-                                instanceId: instanceId,
-                                kind: id,
-                                linkName: linkName,
-                                amountName: PROPERTY_DEFS[p].effectName,
-                                defaultAmount: PROPERTY_DEFS[p].defaultAmount,
-                                driverCount: drivers.length,
-                                dimensions: property.value.length === 3 ? 3 : 2,
-                                offset: offset
-                            }));
+                            applyReaction(property, id, instanceId, linkName, propertyIds,
+                                drivers.length, offset);
                         } else if (expressionOwnedBy(property.expression, instanceId, id)) {
                             property.expression = "";
                         }
@@ -1160,6 +1074,7 @@
                         props: propertyIds,
                         offset: offset
                     });
+                    faultPoint("update");
                 }
                 writeRigData(controller, { id: instanceId, role: "controller", props: propertyIds });
                 for (p = 0; p < PROPERTY_DEFS.length; p++) {
@@ -1167,14 +1082,16 @@
                         removeEffect(findEffect(controller, PROPERTY_DEFS[p].effectName, PROPERTY_DEFS[p].effectMatchName));
                     }
                 }
-                selectController(comp, controller);
+                selectLayers(comp, [controller]);
             } catch (error) {
                 for (var s = snapshots.length - 1; s >= 0; s--) restorePropertySnapshot(snapshots[s]);
                 for (var c = 0; c < originalComments.length; c++) {
                     try { originalComments[c].layer.comment = originalComments[c].comment; } catch (commentError) {}
                 }
                 try { controller.comment = controllerComment; } catch (controllerCommentError) {}
-                for (var a = 0; a < addedLinks.length; a++) removeEffect(findEffect(addedLinks[a].layer, addedLinks[a].name, "ADBE Layer Control"));
+                for (var a = 0; a < addedLinks.length; a++) {
+                    removeEffect(findEffect(addedLinks[a].layer, addedLinks[a].name, LAYER_CONTROL));
+                }
                 for (a = 0; a < addedControls.length; a++) removeEffect(findEffect(controller, addedControls[a], null));
                 try { restoreDriverControls(controller, oldDriverControls); } catch (driverRestoreError) {}
                 try { restoreEffectOrder(controller, oldEffectOrder); } catch (orderRestoreError) {}
@@ -1200,39 +1117,17 @@
         return removed;
     }
 
-    function linkNameFromOwnedExpression(layer, instanceId) {
-        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-            var property = targetProperty(layer, PROPERTY_DEFS[i].id);
-            if (!property || !expressionOwnedBy(property.expression, instanceId, PROPERTY_DEFS[i].id)) continue;
-            var expression = String(property.expression || "");
-            var token = 'effect("';
-            var start = expression.indexOf(token);
-            if (start === -1) continue;
-            start += token.length;
-            var end = expression.indexOf('")(1)', start);
-            if (end > start) return expression.substring(start, end);
-        }
-        return "";
-    }
-
-    function removeOwnedLink(layer, data, fallbackName, controller) {
-        var name = data && data.link ? data.link : fallbackName;
+    // Deletes the target's link when it is unambiguous, unanimated, and points
+    // to the guide, to no layer, or to the target itself (AE's reading of a
+    // deleted guide). Returns 1 when it is kept.
+    function removeOwnedLink(layer, name, controller) {
         if (!name) return 0;
-        var matchCount = effectMatchCount(
-            layer,
-            name,
-            "ADBE Layer Control"
-        );
-        if (matchCount === 0) return 0;
-        if (matchCount !== 1 || !controller) return 1;
-        var effect = findUniqueEffect(layer, name, "ADBE Layer Control");
-        if (!effect) return 1;
-        var property = effect.property(1);
-        if (property.numKeys > 0 || String(property.expression || "") !== "") {
-            return 1;
-        }
-        var linkedLayer = layerFromControl(effect, layer.containingComp);
-        if (!sameLayer(linkedLayer, controller)) return 1;
+        var count = effectMatchCount(layer, name, LAYER_CONTROL);
+        if (count === 0) return 0;
+        var effect = count === 1 ? findEffect(layer, name, LAYER_CONTROL) : null;
+        if (!effect || effectIsAnimated(effect)) return 1;
+        var linked = layerFromControl(effect, layer.containingComp);
+        if (linked && !sameLayer(linked, controller) && !sameLayer(linked, layer)) return 1;
         try {
             effect.remove();
             return 0;
@@ -1240,6 +1135,8 @@
         return 1;
     }
 
+    // Works on complete and damaged rigs. Duplicate guides and guides with
+    // user content are detached rather than deleted.
     function removeRig(comp, instanceId) {
         var controllers = findControllers(comp, instanceId);
         var controller = controllers.length === 1 ? controllers[0] : null;
@@ -1250,47 +1147,34 @@
             var wasLocked = members[i].locked;
             try {
                 if (wasLocked) members[i].locked = false;
-                var data = parseRigLine(members[i].comment);
-                var fallbackLink = linkNameFromOwnedExpression(members[i], instanceId);
+                var linkName = targetLinkName(members[i], instanceId);
                 removed += clearOwnedExpressions(members[i], instanceId);
-                linksKept += removeOwnedLink(
-                    members[i],
-                    data,
-                    fallbackLink,
-                    controller
-                );
+                linksKept += removeOwnedLink(members[i], linkName, controller);
                 clearRigData(members[i]);
             } finally {
                 try { members[i].locked = wasLocked; } catch (lockError) {}
             }
         }
         var controlsKept = 0;
-        for (var controllerIndex = 0;
-                controllerIndex < controllers.length;
-                controllerIndex++) {
-            var currentController = controllers[controllerIndex];
-            var controllerLocked = currentController.locked;
-            var keptThisController = false;
+        for (var c = 0; c < controllers.length; c++) {
+            var guide = controllers[c];
+            var guideLocked = guide.locked;
+            var kept = false;
             try {
-                if (controllerLocked) currentController.locked = false;
-                if (controllers.length > 1 ||
-                        controllerHasUserContent(currentController)) {
-                    clearRigData(currentController);
-                    controlsKept++;
-                    keptThisController = true;
+                if (guideLocked) guide.locked = false;
+                if (controllers.length > 1 || controllerHasUserContent(guide)) {
+                    clearRigData(guide);
+                    kept = true;
                 } else {
-                    currentController.remove();
+                    guide.remove();
                 }
-            } catch (controllerError) {
-                try {
-                    clearRigData(currentController);
-                    controlsKept++;
-                    keptThisController = true;
-                } catch (detachError) {}
+            } catch (guideError) {
+                try { clearRigData(guide); } catch (detachError) {}
+                kept = true;
             } finally {
-                if (keptThisController) {
-                    try { currentController.locked = controllerLocked; }
-                    catch (lockError) {}
+                if (kept) {
+                    controlsKept++;
+                    try { guide.locked = guideLocked; } catch (lockError) {}
                 }
             }
         }
@@ -1303,7 +1187,7 @@
         };
     }
 
-    // ========== SMART BAKE ==========
+    // ========== BAKE ==========
 
     function valueDistance(first, second) {
         if (first instanceof Array) {
@@ -1325,6 +1209,8 @@
         return value;
     }
 
+    // Ramer-Douglas-Peucker over time: keeps the samples needed to reproduce
+    // the curve within tolerance with linear keys. Static curves keep one.
     function reducedSampleIndexes(times, values, tolerance) {
         if (values.length <= 1) return [0];
         var isStatic = true;
@@ -1350,8 +1236,7 @@
             var largestIndex = -1;
             for (var sample = start + 1; sample < end; sample++) {
                 var fraction = duration <= 0 ? 0 : (times[sample] - times[start]) / duration;
-                var expected = interpolateValue(values[start], values[end], fraction);
-                var error = valueDistance(values[sample], expected);
+                var error = valueDistance(values[sample], interpolateValue(values[start], values[end], fraction));
                 if (error > largestError) {
                     largestError = error;
                     largestIndex = sample;
@@ -1383,7 +1268,7 @@
         var frame = comp.frameDuration;
         if (!(frame > 0)) frame = 1 / 30;
         var count = Math.max(1, Math.floor((end - start) / frame + 0.0001));
-        if (count + 1 > MAX_BAKE_SAMPLES) throw new Error("The work area is too long to Keep safely. Shorten it and try again.");
+        if (count + 1 > MAX_BAKE_SAMPLES) throw refuse("The work area is too long to bake.");
         for (var i = 0; i <= count; i++) times.push(start + i * frame);
         if (times[times.length - 1] < end - 0.0001) times.push(end);
         return times;
@@ -1391,13 +1276,12 @@
 
     function bakeCandidate(property, id, times) {
         if (propertyHasKeyInRange(property, times[0], times[times.length - 1])) {
-            throw new Error(propertyDef(id).label + " has user keys inside the work area.");
+            throw refuse(propertyDef(id).label + " has keys in the work area.");
         }
         var values = [];
         for (var i = 0; i < times.length; i++) values.push(copyValue(property.valueAtTime(times[i], false)));
         return {
             property: property,
-            id: id,
             times: times,
             values: values,
             tolerance: propertyDef(id).tolerance,
@@ -1442,16 +1326,6 @@
         }
     }
 
-    function selectedSamples(plan, indexes) {
-        var times = [];
-        var values = [];
-        for (var i = 0; i < indexes.length; i++) {
-            times.push(plan.times[indexes[i]]);
-            values.push(plan.values[indexes[i]]);
-        }
-        return { times: times, values: values };
-    }
-
     function writeBakeCandidate(plan, indexes) {
         var property = plan.property;
         property.expression = "";
@@ -1460,10 +1334,15 @@
             return 0;
         }
         if (indexes.length === 1) indexes = [0, plan.times.length - 1];
-        var samples = selectedSamples(plan, indexes);
-        property.setValuesAtTimes(samples.times, samples.values);
-        configureLinearKeys(property, samples.times, samples.values);
-        return samples.times.length;
+        var times = [];
+        var values = [];
+        for (var i = 0; i < indexes.length; i++) {
+            times.push(plan.times[indexes[i]]);
+            values.push(plan.values[indexes[i]]);
+        }
+        property.setValuesAtTimes(times, values);
+        configureLinearKeys(property, times, values);
+        return times.length;
     }
 
     function bakedValuesMatch(plan) {
@@ -1493,7 +1372,7 @@
                 }
             }
         }
-        if (plans.length === 0) throw new Error("No live ProxRig properties were found.");
+        if (plans.length === 0) throw refuse("No live reactions found.");
         return plans;
     }
 
@@ -1503,18 +1382,19 @@
         try {
             for (var i = 0; i < plans.length; i++) {
                 var plan = plans[i];
-                var indexes = reducedSampleIndexes(plan.times, plan.values, plan.tolerance);
                 applied.push(plan);
-                var written = writeBakeCandidate(plan, indexes);
+                var written = writeBakeCandidate(plan, reducedSampleIndexes(plan.times, plan.values, plan.tolerance));
                 keys += written;
                 if (!bakedValuesMatch(plan)) {
+                    // The reduced keys drifted: fall back to one key per frame.
                     removeKeysInRange(plan.property, plan.times[0], plan.times[plan.times.length - 1]);
                     if (plan.originalKeyCount === 0) plan.property.setValue(plan.originalValue);
                     var dense = [];
                     for (var d = 0; d < plan.times.length; d++) dense.push(d);
                     keys += writeBakeCandidate(plan, dense) - written;
-                    if (!bakedValuesMatch(plan)) throw new Error("After Effects could not reproduce the reaction safely.");
+                    if (!bakedValuesMatch(plan)) throw new Error("After Effects could not reproduce the reaction.");
                 }
+                faultPoint("bake");
             }
         } catch (error) {
             for (var r = applied.length - 1; r >= 0; r--) restoreBakeCandidate(applied[r]);
@@ -1538,6 +1418,19 @@
         }
     }
 
+    // Bakes one complete rig over the work area and detaches it. Validation
+    // and sampling happen before the undo group; the caller confirms first.
+    function bakeRig(comp, instanceId, plans) {
+        var result = { keys: 0, properties: plans.length, cleanup: null };
+        withUndoGroup("Bake ProxRig reaction", function () {
+            withLayersUnlocked(findRigMembers(comp, instanceId), function () {
+                result.keys = bakePlans(plans);
+                result.cleanup = removeRig(comp, instanceId);
+            });
+        });
+        return result;
+    }
+
     function samePropertyIds(first, second) {
         if (first.length !== second.length) return false;
         for (var i = 0; i < first.length; i++) {
@@ -1546,25 +1439,15 @@
         return true;
     }
 
-    function controllerDriverCount(controller) {
-        var count = 0;
-        for (var i = 1; ; i++) {
-            if (!findEffect(controller, DRIVER_PREFIX + i, "ADBE Layer Control")) break;
-            count++;
-        }
-        return count;
-    }
-
     function rigStructureIsComplete(comp, instanceId) {
         var controllers = findControllers(comp, instanceId);
         var members = findRigMembers(comp, instanceId);
         if (controllers.length !== 1 || members.length === 0) return false;
         var controller = controllers[0];
-        var controllerData = parseRigLine(controller.comment);
-        var propertyIds = propertyIdsFromData(controllerData);
+        var propertyIds = propertyIdsFromData(parseRigLine(controller.comment));
         if (propertyIds.length === 0 || !driverControlSequenceIsSafe(controller) ||
-                controllerDriverCount(controller) === 0) return false;
-        if (effectMatchCount(controller, RANGE_NAME, "ADBE Slider Control") !== 1) return false;
+                driverEffects(controller).length === 0) return false;
+        if (effectMatchCount(controller, RANGE_NAME, SLIDER) !== 1) return false;
         var i;
         var p;
         for (p = 0; p < propertyIds.length; p++) {
@@ -1575,12 +1458,8 @@
             var data = parseRigLine(members[i].comment);
             if (!data || data.id !== instanceId || data.role !== "target" ||
                     !samePropertyIds(propertyIdsFromData(data), propertyIds)) return false;
-            if (!data.link || effectMatchCount(members[i], data.link, "ADBE Layer Control") !== 1) return false;
-            var link = findUniqueEffect(members[i], data.link, "ADBE Layer Control");
-            if (!link || !sameLayer(layerFromControl(link, comp), controller)) return false;
-            try {
-                if (link.property(1).numKeys > 0 || String(link.property(1).expression || "") !== "") return false;
-            } catch (linkError) { return false; }
+            var link = data.link ? findUniqueEffect(members[i], data.link, LAYER_CONTROL) : null;
+            if (!link || effectIsAnimated(link) || !sameLayer(layerFromControl(link, comp), controller)) return false;
             for (p = 0; p < PROPERTY_DEFS.length; p++) {
                 var property = targetProperty(members[i], PROPERTY_DEFS[p].id);
                 var expected = arrayIndexOf(propertyIds, PROPERTY_DEFS[p].id) !== -1;
@@ -1591,66 +1470,37 @@
         return true;
     }
 
-    if (typeof $ !== "undefined" && $.global && $.global.__PROXRIG_TEST_MODE__) {
-        $.global.__PROXRIG_TEST_API__ = {
-            createRig: createRig,
-            updateRig: updateRig,
-            removeRig: removeRig,
-            findController: findController,
-            findRigMembers: findRigMembers,
-            layerRigId: layerRigId,
-            parseRigLine: parseRigLine,
-            selectionContext: selectionContext,
-            rigStructureIsComplete: rigStructureIsComplete,
-            controllerDrivers: controllerDrivers,
-            targetProperty: targetProperty,
-            findEffect: findEffect,
-            workAreaTimes: workAreaTimes,
-            bakePlansForRig: bakePlansForRig,
-            bakePlans: bakePlans,
-            withLayersUnlocked: withLayersUnlocked,
-            reducedSampleIndexes: reducedSampleIndexes,
-            buildExpression: buildExpression,
-            expressionOwnedBy: expressionOwnedBy,
-            expressionIsOurs: expressionIsOurs,
-            twoDVisibleCenterOffset: twoDVisibleCenterOffset,
-            controllerHasUserContent: controllerHasUserContent
-        };
-        return;
-    }
+    // ========== PANEL ==========
 
-    // ========== COMPACT SCRIPTUI ==========
-
-    try {
-        var win = thisObj instanceof Panel ? thisObj : new Window("palette", PANEL_NAME, undefined, { resizeable: true });
+    // Builds the panel into `win` (a docked Panel or a Window). `host` supplies
+    // alert and confirm so the self-test can drive the real UI unattended.
+    function buildPanel(win, host) {
         win.orientation = "column";
         win.alignChildren = ["fill", "top"];
         win.margins = 8;
         win.spacing = 6;
 
         var setDriversButton = win.add("button", undefined, "Set drivers");
+        setDriversButton.helpTip = "Stores the selected layers as drivers.";
 
+        // Two columns (Move/Rotate, Scale/Opacity) so the checkboxes align.
         var reactionGroup = win.add("group");
-        reactionGroup.orientation = "column";
+        reactionGroup.orientation = "row";
         reactionGroup.alignChildren = ["left", "top"];
-        reactionGroup.spacing = 3;
-        var reactionRows = [reactionGroup.add("group"), reactionGroup.add("group")];
-        for (var rowIndex = 0; rowIndex < reactionRows.length; rowIndex++) {
-            reactionRows[rowIndex].orientation = "row";
-            reactionRows[rowIndex].alignChildren = ["left", "center"];
-            reactionRows[rowIndex].spacing = 10;
+        reactionGroup.spacing = 10;
+        var reactionColumns = [reactionGroup.add("group"), reactionGroup.add("group")];
+        for (var columnIndex = 0; columnIndex < reactionColumns.length; columnIndex++) {
+            reactionColumns[columnIndex].orientation = "column";
+            reactionColumns[columnIndex].alignChildren = ["left", "center"];
+            reactionColumns[columnIndex].spacing = 3;
         }
         var propertyChecks = [];
-        for (var propertyIndex = 0; propertyIndex < PROPERTY_DEFS.length; propertyIndex++) {
-            var propertyCheck = reactionRows[Math.floor(propertyIndex / 2)].add(
-                "checkbox",
-                undefined,
-                PROPERTY_DEFS[propertyIndex].label
-            );
-            propertyCheck.value = propertyIndex === 1;
-            propertyChecks.push(propertyCheck);
+        for (var p = 0; p < PROPERTY_DEFS.length; p++) {
+            var check = reactionColumns[p % 2].add("checkbox", undefined, PROPERTY_DEFS[p].label);
+            check.value = PROPERTY_DEFS[p].id === "scale";
+            check.helpTip = PROPERTY_DEFS[p].helpTip;
+            propertyChecks.push(check);
         }
-        propertyChecks[0].helpTip = "Moves targets toward the nearest driver.";
 
         var applyButton = win.add("button", undefined, "Create");
         var secondaryRow = win.add("group");
@@ -1662,15 +1512,17 @@
         var removeButton = secondaryRow.add("button", undefined, "Remove");
         bakeButton.alignment = ["fill", "center"];
         removeButton.alignment = ["fill", "center"];
+        bakeButton.helpTip = "Replaces the reaction with keyframes over the work area.";
+        removeButton.helpTip = "Removes the reaction and restores the original values.";
 
-        var status = win.add("statictext", undefined, "Select drivers.");
+        var status = win.add("statictext", undefined, "");
         status.alignment = ["fill", "top"];
-        status.helpTip = "Results and errors appear here.";
 
+        // Drivers change only through Set drivers. `driversPending` marks
+        // drivers set since the last Create or Update.
         var storedDrivers = [];
         var driversPending = false;
         var storedCompId = "";
-        var currentContext = { mode: "new", id: "" };
         var contextSignature = "";
 
         function setStatus(message, details) {
@@ -1678,8 +1530,13 @@
             status.helpTip = details || message;
         }
 
-        function driverCountText(count) {
-            return count + " driver" + (count === 1 ? "" : "s");
+        function showError(error) {
+            if (error && error.proxRigRefusal) {
+                setStatus(errorText(error));
+            } else {
+                setStatus("After Effects error.", errorText(error));
+                host.alert(PANEL_NAME + ": " + errorText(error));
+            }
         }
 
         function layerNames(layers) {
@@ -1688,11 +1545,11 @@
             return names.join(", ");
         }
 
-        function setSecondaryState(visible, enabled) {
+        function setSecondaryState(visible, bakeEnabled, removeEnabled) {
             var changed = secondaryRow.visible !== visible;
             secondaryRow.visible = visible;
-            bakeButton.enabled = enabled;
-            removeButton.enabled = enabled;
+            bakeButton.enabled = bakeEnabled;
+            removeButton.enabled = removeEnabled;
             if (changed) {
                 win.layout.layout(true);
                 win.layout.resize();
@@ -1704,6 +1561,14 @@
             var selected = comp.selectedLayers;
             for (var i = 0; i < selected.length; i++) result.push(selected[i]);
             return result;
+        }
+
+        function selectedPropertyIds() {
+            var ids = [];
+            for (var i = 0; i < propertyChecks.length; i++) {
+                if (propertyChecks[i].value) ids.push(PROPERTY_DEFS[i].id);
+            }
+            return ids;
         }
 
         function validStoredDrivers(comp) {
@@ -1718,9 +1583,7 @@
 
         function requiredStoredDrivers(comp) {
             var valid = validStoredDrivers(comp);
-            if (valid.length !== storedDrivers.length) {
-                throw new Error("A saved driver was deleted or belongs to another composition. Set the drivers again.");
-            }
+            if (valid.length !== storedDrivers.length) throw refuse("A driver was deleted. Set drivers again.");
             return valid;
         }
 
@@ -1733,8 +1596,9 @@
             return result;
         }
 
+        // Cheap signature of what the panel shows, so a refresh that changes
+        // nothing does not re-sync the checkboxes over the user's click.
         function contextKey(comp, layers) {
-            if (!comp) return "none";
             var key = String(comp.id) + ":";
             for (var i = 0; i < layers.length; i++) key += layers[i].index + "," + layerRigId(layers[i]) + ";";
             var ids = selectionRigIds(layers);
@@ -1742,11 +1606,10 @@
                 var controller = findController(comp, ids[0]);
                 key += controller ? "guide:" + controller.index + ":" + effectParade(controller).numProperties : "guide:none";
                 if (controller) {
-                    for (i = 1; ; i++) {
-                        var effect = findEffect(controller, DRIVER_PREFIX + i, "ADBE Layer Control");
-                        if (!effect) break;
-                        var driver = layerFromControl(effect, comp);
-                        key += ":d" + i + "=" + (driver ? driver.index : 0);
+                    var effects = driverEffects(controller);
+                    for (i = 0; i < effects.length; i++) {
+                        var driver = layerFromControl(effects[i], comp);
+                        key += ":d" + (i + 1) + "=" + (driver ? driver.index : 0);
                     }
                 }
             }
@@ -1754,233 +1617,201 @@
         }
 
         function syncChecksFromRig(controller) {
-            var data = parseRigLine(controller.comment);
-            var ids = propertyIdsFromData(data);
-            for (var i = 0; i < PROPERTY_DEFS.length; i++) propertyChecks[i].value = arrayIndexOf(ids, PROPERTY_DEFS[i].id) !== -1;
+            var ids = propertyIdsFromData(parseRigLine(controller.comment));
+            for (var i = 0; i < PROPERTY_DEFS.length; i++) {
+                propertyChecks[i].value = arrayIndexOf(ids, PROPERTY_DEFS[i].id) !== -1;
+            }
+        }
+
+        function showRig(comp, instanceId) {
+            applyButton.text = "Update";
+            if (!rigStructureIsComplete(comp, instanceId)) {
+                applyButton.enabled = false;
+                setSecondaryState(true, false, true);
+                setStatus("Damaged reaction selected.",
+                    "This reaction is incomplete or ambiguous. Remove detaches it safely; Update and Bake are off.");
+                return;
+            }
+            setSecondaryState(true, true, true);
+            var controller = findController(comp, instanceId);
+            syncChecksFromRig(controller);
+            var rigDrivers = controllerDrivers(controller, comp);
+            var driverCount = driverEffects(controller).length;
+            var members = findRigMembers(comp, instanceId);
+            var details = "Targets: " + layerNames(members) + ". Drivers: " +
+                (rigDrivers.length > 0 ? layerNames(rigDrivers) : "none linked") + ".";
+            if (driversPending) {
+                var drivers = validStoredDrivers(comp);
+                applyButton.enabled = drivers.length > 0 && drivers.length === storedDrivers.length;
+                setStatus("Update to " + countText(drivers.length, "driver") + ".",
+                    details + " Update replaces the drivers with " + layerNames(drivers) + ".");
+            } else if (rigDrivers.length !== driverCount) {
+                applyButton.enabled = false;
+                setStatus("A driver is missing.", details + " Re-point the Driver control, or set drivers and Update.");
+            } else {
+                applyButton.enabled = true;
+                setStatus(countText(driverCount, "driver") + " \u00b7 " + countText(members.length, "target") + ".",
+                    details);
+            }
+        }
+
+        function showNew(comp) {
+            applyButton.text = "Create";
+            setSecondaryState(false, false, false);
+            var drivers = validStoredDrivers(comp);
+            var targets = selectedTargets(comp, drivers);
+            // Create stays enabled without targets so its click can refresh
+            // the selection before acting.
+            applyButton.enabled = drivers.length > 0;
+            if (drivers.length === 0) {
+                setStatus("Select drivers.", "Select one or more layers, then click Set drivers.");
+            } else if (targets.length === 0) {
+                setStatus(countText(drivers.length, "driver") + " set.",
+                    "Drivers: " + layerNames(drivers) + ". Select the target layers next.");
+            } else {
+                setStatus(countText(drivers.length, "driver") + " \u00b7 " + countText(targets.length, "target") + " ready.",
+                    "Drivers: " + layerNames(drivers) + ". Targets: " + layerNames(targets) + ".");
+            }
         }
 
         function refreshContext(force) {
             var comp = activeComp();
             if (!comp) {
-                currentContext = { mode: "none", id: "" };
+                contextSignature = "none";
                 applyButton.text = "Create";
                 applyButton.enabled = false;
-                setSecondaryState(false, false);
-                setStatus("Open a composition.",
-                    "Open a composition, then select one or more drivers.");
+                setSecondaryState(false, false, false);
+                setStatus("Open a comp.", "Open a composition, then select one or more drivers.");
                 return;
             }
-            var activeCompId = String(comp.id);
-            if (storedCompId && storedCompId !== activeCompId) {
+            var compId = String(comp.id);
+            if (storedCompId !== compId) {
                 storedDrivers = [];
                 driversPending = false;
+                storedCompId = compId;
             }
-            storedCompId = activeCompId;
             var layers = selectedLayersCopy(comp);
             var signature = contextKey(comp, layers);
             if (!force && signature === contextSignature) return;
             contextSignature = signature;
-            currentContext = selectionContext(comp, layers);
-            if (currentContext.mode === "rig") {
-                var controller = findController(comp, currentContext.id);
-                var complete = controller && rigStructureIsComplete(comp, currentContext.id);
-                applyButton.text = "Update";
-                setSecondaryState(true, !!complete);
-                if (complete) {
-                    syncChecksFromRig(controller);
-                    var rigDrivers = controllerDrivers(controller, comp);
-                    if (!driversPending) {
-                        storedDrivers = rigDrivers;
-                        storedCompId = activeCompId;
-                    }
-                    applyButton.enabled = driversPending ? validStoredDrivers(comp).length > 0 :
-                        rigDrivers.length > 0 && rigDrivers.length === controllerDriverCount(controller);
-                    var members = findRigMembers(comp, currentContext.id);
-                    setStatus(
-                        members.length + " target" + (members.length === 1 ? "" : "s") +
-                            " \u00b7 " + controllerDriverCount(controller) + " driver" +
-                            (controllerDriverCount(controller) === 1 ? "" : "s") + ".",
-                        "Targets: " + layerNames(members) + ". Drivers: " +
-                            (rigDrivers.length > 0 ? layerNames(rigDrivers) : "none currently linked") + "."
-                    );
-                } else {
-                    applyButton.enabled = false;
-                    setStatus("Damaged reaction selected.",
-                        "This reaction is incomplete or ambiguous, so ProxRig will not modify it.");
-                }
-            } else if (currentContext.mode === "old") {
+            var context = selectionContext(comp, layers);
+            if (context.mode === "rig") {
+                showRig(comp, context.id);
+            } else if (context.mode === "old") {
                 applyButton.text = "Create";
                 applyButton.enabled = false;
-                setSecondaryState(false, false);
-                setStatus("Old reaction found.",
-                    "Reactions made by older ProxRig versions are left untouched.");
-            } else if (currentContext.mode === "mixed") {
+                setSecondaryState(false, false, false);
+                setStatus("Old reaction found.", "Reactions made by older ProxRig versions are left untouched.");
+            } else if (context.mode === "mixed") {
                 applyButton.text = "Update";
                 applyButton.enabled = false;
-                setSecondaryState(false, false);
-                setStatus("Mixed reactions selected.",
-                    "Select targets from one complete reaction only.");
+                setSecondaryState(false, false, false);
+                setStatus("Mixed reactions selected.", "Select layers from one reaction only.");
             } else {
-                applyButton.text = "Create";
-                setSecondaryState(false, false);
-                var validDrivers = validStoredDrivers(comp);
-                var targets = selectedTargets(comp, validDrivers);
-                applyButton.enabled = validDrivers.length > 0;
-                if (validDrivers.length === 0) {
-                    setStatus("Select drivers.", "Select one or more visual layers, then click Set drivers.");
-                } else if (targets.length === 0) {
-                    setStatus(driverCountText(validDrivers.length) + " set.",
-                        "Drivers: " + layerNames(validDrivers) + ". Select the target layers next.");
-                } else {
-                    setStatus(driverCountText(validDrivers.length) + " \u00b7 " + targets.length +
-                        " target" + (targets.length === 1 ? "" : "s") + " ready.",
-                        "Drivers: " + layerNames(validDrivers) + ". Targets: " + layerNames(targets) + ".");
-                }
+                showNew(comp);
             }
         }
 
-        setDriversButton.onClick = function () {
+        // Runs a button action: refresh first, report the result, and never
+        // let an error escape into ScriptUI.
+        function runAction(action) {
             try {
                 var comp = activeComp();
-                if (!comp) throw new Error("Open a composition first.");
+                if (!comp) throw refuse("Open a comp.");
+                var outcome = action(comp, selectionContext(comp, selectedLayersCopy(comp)));
+                refreshContext(true);
+                if (outcome) setStatus(outcome[0], outcome[1]);
+            } catch (error) {
+                try { refreshContext(true); } catch (refreshError) {}
+                showError(error);
+            }
+        }
+
+        function cleanupDetails(cleanup) {
+            var details = "";
+            if (cleanup.controlsKept > 0) {
+                details += " " + countText(cleanup.controlsKept, "edited guide") +
+                    (cleanup.controlsKept === 1 ? " was" : " were") + " detached.";
+            }
+            if (cleanup.linksKept > 0) {
+                details += " " + countText(cleanup.linksKept, "edited link") +
+                    (cleanup.linksKept === 1 ? " remains." : " remain.");
+            }
+            return details;
+        }
+
+        setDriversButton.onClick = function () {
+            runAction(function (comp) {
                 var selected = selectedLayersCopy(comp);
-                if (selected.length === 0) throw new Error("Select one or more driver layers.");
+                if (selected.length === 0) throw refuse("Select one or more drivers.");
                 validateDrivers(comp, selected);
                 storedDrivers = selected;
                 driversPending = true;
-                storedCompId = String(comp.id);
-                contextSignature = "";
-                refreshContext(true);
-            } catch (error) {
-                setStatus("Drivers not set.", errorText(error));
-                alert(errorText(error));
-            }
+                return null;
+            });
         };
 
         applyButton.onClick = function () {
-            try {
-                var comp = activeComp();
-                if (!comp) throw new Error("Open a composition first.");
-                var ids = selectedPropertyIds(propertyChecks);
+            runAction(function (comp, context) {
+                var ids = selectedPropertyIds();
                 var result;
-                var actionStatus;
-                var actionDetails;
-                if (currentContext.mode === "rig") {
-                    var controller = findController(comp, currentContext.id);
-                    if (!controller || !rigStructureIsComplete(comp, currentContext.id)) {
-                        throw new Error("Select one complete reaction.");
+                if (context.mode === "rig") {
+                    if (!rigStructureIsComplete(comp, context.id)) throw refuse("Damaged reaction selected.");
+                    var controller = findController(comp, context.id);
+                    var drivers;
+                    if (driversPending) {
+                        drivers = requiredStoredDrivers(comp);
+                    } else {
+                        drivers = controllerDrivers(controller, comp);
+                        if (drivers.length !== driverEffects(controller).length) throw refuse("A driver is missing.");
                     }
-                    var drivers = driversPending ? requiredStoredDrivers(comp) : controllerDrivers(controller, comp);
-                    if (!driversPending && drivers.length !== controllerDriverCount(controller)) {
-                        throw new Error("A driver is missing. Set the complete driver list before updating.");
-                    }
-                    result = updateRig(comp, currentContext.id, drivers, ids);
+                    result = updateRig(comp, context.id, drivers, ids);
                     driversPending = false;
-                    storedDrivers = controllerDrivers(result.controller, comp);
-                    actionStatus = "Reaction updated.";
-                    actionDetails = result.count + " target" +
-                        (result.count === 1 ? "" : "s") + " updated with " +
-                        driverCountText(storedDrivers.length) + ".";
-                } else {
-                    var createDrivers = requiredStoredDrivers(comp);
-                    var targets = selectedTargets(comp, createDrivers);
-                    result = createRig(comp, createDrivers, targets, ids);
-                    driversPending = false;
-                    storedDrivers = controllerDrivers(result.controller, comp);
-                    actionStatus = "Reaction created.";
-                    actionDetails = result.count + " target" +
-                        (result.count === 1 ? "" : "s") + " connected to " +
-                        driverCountText(storedDrivers.length) + ".";
+                    return ["Reaction updated.", countText(result.count, "target") + " updated with " +
+                        countText(drivers.length, "driver") + "."];
                 }
-                contextSignature = "";
-                refreshContext(true);
-                setStatus(actionStatus, actionDetails);
-            } catch (error) {
-                setStatus("Nothing changed.", errorText(error));
-                alert(errorText(error));
-            }
+                if (context.mode === "old") throw refuse("Old reaction found.");
+                if (context.mode === "mixed") throw refuse("Mixed reactions selected.");
+                var createDrivers = requiredStoredDrivers(comp);
+                result = createRig(comp, createDrivers, selectedTargets(comp, createDrivers), ids);
+                driversPending = false;
+                return ["Reaction created.", countText(result.count, "target") + " connected to " +
+                    countText(createDrivers.length, "driver") + "."];
+            });
         };
 
         bakeButton.onClick = function () {
-            try {
-                var comp = activeComp();
-                if (!comp) throw new Error("Open a composition first.");
-                var context = selectionContext(comp, selectedLayersCopy(comp));
+            runAction(function (comp, context) {
                 if (context.mode !== "rig" || !rigStructureIsComplete(comp, context.id)) {
-                    throw new Error("Select one complete reaction.");
+                    throw refuse("Select one complete reaction.");
                 }
-                var times = workAreaTimes(comp);
-                var plans = bakePlansForRig(comp, context.id, times);
-                if (!confirm("Bake this reaction over the work area?")) {
-                    setStatus("Bake cancelled.");
-                    return;
-                }
-                var keys = 0;
-                var cleanup = null;
-                withUndoGroup("Bake ProxRig reaction", function () {
-                    var members = findRigMembers(comp, context.id);
-                    withLayersUnlocked(members, function () {
-                        keys = bakePlans(plans);
-                        cleanup = removeRig(comp, context.id);
-                    });
-                });
-                var details = plans.length + " propert" +
-                    (plans.length === 1 ? "y" : "ies") + " with " +
-                    keys + " keyframe" + (keys === 1 ? "" : "s") + ".";
-                if (cleanup && cleanup.controlsKept > 0) {
-                    details += " " + cleanup.controlsKept + " edited guide" +
-                        (cleanup.controlsKept === 1 ? " was" : "s were") + " detached.";
-                }
-                if (cleanup && cleanup.linksKept > 0) {
-                    details += " " + cleanup.linksKept + " edited connection" +
-                        (cleanup.linksKept === 1 ? " remains." : "s remain.");
-                }
-                contextSignature = "";
-                refreshContext(true);
-                setStatus("Reaction baked.", details);
-            } catch (error) {
-                setStatus("Reaction not baked.", errorText(error));
-                alert(errorText(error));
-            }
+                var plans = bakePlansForRig(comp, context.id, workAreaTimes(comp));
+                if (!host.confirm("Bake this reaction over the work area?")) return ["Bake cancelled."];
+                var result = bakeRig(comp, context.id, plans);
+                return ["Reaction baked.", result.properties + (result.properties === 1 ? " property" : " properties") +
+                    " with " + countText(result.keys, "keyframe") + "." + cleanupDetails(result.cleanup)];
+            });
         };
 
         removeButton.onClick = function () {
-            try {
-                var comp = activeComp();
-                if (!comp) throw new Error("Open a composition first.");
-                var context = selectionContext(comp, selectedLayersCopy(comp));
-                if (context.mode !== "rig" || !rigStructureIsComplete(comp, context.id)) {
-                    throw new Error("Select one complete reaction.");
-                }
+            runAction(function (comp, context) {
+                if (context.mode !== "rig") throw refuse("Select a reaction.");
                 var result = null;
                 withUndoGroup("Remove ProxRig reaction", function () {
                     result = removeRig(comp, context.id);
                 });
-                var details = result.expressions + " expression" +
-                    (result.expressions === 1 ? "" : "s") + " removed from " +
-                    result.layers + " target" + (result.layers === 1 ? "" : "s") + ".";
-                if (result.controlsKept > 0) {
-                    details += " " + result.controlsKept + " edited guide" +
-                        (result.controlsKept === 1 ? " was" : "s were") + " detached.";
-                }
-                if (result.linksKept > 0) {
-                    details += " " + result.linksKept + " edited connection" +
-                        (result.linksKept === 1 ? " remains." : "s remain.");
-                }
-                contextSignature = "";
-                refreshContext(true);
-                setStatus("Reaction removed.", details);
-            } catch (error) {
-                setStatus("Reaction not removed.", errorText(error));
-                alert(errorText(error));
-            }
+                return ["Reaction removed.", countText(result.expressions, "expression") + " removed from " +
+                    countText(result.layers, "target") + "." + cleanupDetails(result)];
+            });
         };
 
-        function refreshFromMouseDown() {
-            try { refreshContext(false); } catch (error) {}
-        }
-
-        try { win.addEventListener("mousedown", refreshFromMouseDown, true); } catch (listenerError) {}
+        // A capture-phase mousedown refresh runs before the clicked control
+        // updates. Never poll or listen to mouseover/mousemove.
+        try {
+            win.addEventListener("mousedown", function () {
+                try { refreshContext(false); } catch (error) {}
+            }, true);
+        } catch (listenerError) {}
 
         win.onResizing = win.onResize = function () {
             try { this.layout.resize(); } catch (error) {}
@@ -1990,9 +1821,63 @@
         refreshContext(true);
         win.layout.layout(true);
         win.layout.resize();
-        if (!(win instanceof Panel)) {
-            win.center();
-            win.show();
+
+        return {
+            win: win,
+            setDriversButton: setDriversButton,
+            propertyChecks: propertyChecks,
+            applyButton: applyButton,
+            secondaryRow: secondaryRow,
+            bakeButton: bakeButton,
+            removeButton: removeButton,
+            status: status,
+            refresh: refreshContext
+        };
+    }
+
+    // ========== ENTRY POINT ==========
+
+    if (typeof $ !== "undefined" && $.global && $.global.__PROXRIG_TEST_MODE__) {
+        $.global.__PROXRIG_TEST_API__ = {
+            createRig: createRig,
+            updateRig: updateRig,
+            removeRig: removeRig,
+            bakeRig: bakeRig,
+            buildPanel: buildPanel,
+            findController: findController,
+            findRigMembers: findRigMembers,
+            layerRigId: layerRigId,
+            parseRigLine: parseRigLine,
+            buildRigLine: buildRigLine,
+            writeRigData: writeRigData,
+            clearRigData: clearRigData,
+            selectionContext: selectionContext,
+            rigStructureIsComplete: rigStructureIsComplete,
+            controllerDrivers: controllerDrivers,
+            targetProperty: targetProperty,
+            findEffect: findEffect,
+            workAreaTimes: workAreaTimes,
+            bakePlansForRig: bakePlansForRig,
+            reducedSampleIndexes: reducedSampleIndexes,
+            buildExpression: buildExpression,
+            expressionOwnedBy: expressionOwnedBy,
+            expressionIsOurs: expressionIsOurs,
+            withUndoGroup: withUndoGroup,
+            setFault: function (name) { testFault = name || ""; }
+        };
+        return;
+    }
+
+    try {
+        var panelWindow = thisObj instanceof Panel ? thisObj :
+            new Window("palette", PANEL_NAME, undefined, { resizeable: true });
+        buildPanel(panelWindow, {
+            alert: function (message) { alert(message); },
+            confirm: function (message) { return confirm(message); }
+        });
+        if (!(panelWindow instanceof Panel)) {
+            panelWindow.center();
+            panelWindow.show();
         }
     } catch (uiError) {
         alert(PANEL_NAME + ": " + errorText(uiError));
