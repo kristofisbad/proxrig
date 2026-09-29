@@ -2,23 +2,34 @@
 
 Current product contract. Git history holds how it got here.
 
-**Status:** implemented. Last host run: 2026-09-28, After Effects 26.5,
-57 of 57 self-test cases passed, narrow and wide panel screenshots checked.
+**Status:** implemented. Last host run: 2026-09-29, After Effects 26.5,
+63 of 63 self-test cases passed, narrow and wide panel screenshots checked.
 
 ## What it does
 
-ProxRig makes target layers react to the nearest of one or more driver layers
-(Move, Scale, Rotate, Opacity) through one editable guide layer.
+ProxRig makes target layers react to one or more driver layers (Move, Scale,
+Rotate, Opacity) through one editable guide layer.
 
 ## Rules
 
 - Create adds one source-free guide Shape layer, `ProxRig` (with a suffix
-  only if needed). Its Effect Controls, in order, are `Range`, the enabled
-  amounts (`Move`, `Scale`, `Rotate`, `Opacity`), then `Driver 1`, `Driver 2`,
-  and so on. Each target gets one Layer Control, `ProxRig`, pointing to the
-  guide. Driver layers get nothing.
-- Range is the XYZ distance in comp pixels from the nearest valid driver.
-  Falloff is a fixed quadratic ease-out, with no curve setting.
+  only if needed). Its Effect Controls, in order, are `Range`, `Inner Range`,
+  `Delay`, `Variation`, `Combine`, the enabled amounts (`Move`, `Scale`,
+  `Rotate`, `Opacity`), then `Driver 1`, `Driver 2`, and so on. Each target
+  gets one Layer Control, `ProxRig`, pointing to the guide. Driver layers get
+  nothing.
+- Range is the XYZ distance in comp pixels from a driver. Strength is 1
+  within `Inner Range` (default 0) and eases out quadratically to 0 at Range.
+- By default only the nearest driver counts. With `Combine` on, all drivers
+  count: strengths add up to at most 1, and Move pulls add up to at most one
+  full pull, so opposite drivers cancel.
+- `Delay` (seconds, default 0) makes farther targets react later: a target
+  reads the drivers `Delay × lag ÷ Range` seconds earlier, where `lag` is its
+  distance to the nearest driver, measured at Create or Update and capped at
+  Range. Moving layers later does not re-measure; Update does.
+- `Variation` (percent, default 0) scales each target's amounts by
+  `1 + Variation% × seed`, where `seed` is a fixed random number in −1..1 per
+  target. Update keeps a target's seed.
 - Every reaction uses the target's pre-Move center, so Move never changes the
   strength of the others. Move pulls toward the driver (negative values push
   away), Scale adds a percentage of the underlying Scale, Rotate adds degrees
@@ -26,22 +37,28 @@ ProxRig makes target layers react to the nearest of one or more driver layers
 - 2D uses the visible-bounds center and 3D uses the anchor with true XYZ
   distance. Parenting is supported.
 - A missing guide, driver, `Range`, or amount control means no reaction: the
-  property shows its underlying value. There are no hidden default amounts.
+  property shows its underlying value. A missing option control reads as its
+  default, so rigs made before the options existed stay complete; Update adds
+  the options.
 - The rig refuses cameras, lights, locked targets, separated Position (for
   Move), zero-scale parents (for Move), and occupied expression slots.
 - Driver Layer Controls can be re-pointed directly. Changing the driver count
   or the enabled reactions needs Update.
 - Create and Update validate first, are atomic, and are one undo step. Update
-  keeps Range and amount values, keys, and expressions. Unchecking a reaction
+  keeps Range, option, and amount values, keys, and expressions, and adds any
+  selected layers that are not in a reaction yet. Unchecking a reaction
   deletes its amount control.
 - Bake works on one complete rig over the work area, after one confirmation:
   `Bake this reaction over the work area?`. It reduces keys, verifies, refuses
   conflicts with user keys, rolls back on failure, then detaches the rig.
 - Remove runs immediately in one undo step on any rig the selection resolves
-  to, complete or damaged. It clears only exact v9 expressions and metadata,
-  deletes unmodified generated controls and links that point to the guide,
-  to no layer, or to the target itself, and keeps and detaches anything with
-  user content or ambiguity (duplicate guides, redirected links).
+  to, complete or damaged. With only targets selected, it removes just those
+  and keeps the rest of the reaction; with the guide selected, or all of the
+  targets, it removes the whole reaction. It clears only exact v9 expressions
+  and metadata, deletes unmodified generated controls and links that point
+  to the guide, to no layer, or to the target itself, and keeps and detaches
+  anything with user content or ambiguity (duplicate guides, redirected
+  links).
 - AE 26.5 re-points a Layer Control to its own layer when the linked layer is
   deleted. A self-reference therefore means "deleted": a deleted guide or
   driver switches the reaction off, and the panel shows `A driver is missing.`
@@ -57,8 +74,8 @@ ProxRig makes target layers react to the nearest of one or more driver layers
   them, and they stay set after Create for the next group of targets.
 - Changing the comp clears them.
 - With a complete rig selected, Update uses the rig's own drivers, unless
-  drivers were set since the last Create or Update. Then the status says
-  `Update to 2 drivers.` and Update uses the set drivers.
+  drivers were set since the last Create or Update. Then Update uses the set
+  drivers.
 
 ## Panel
 
@@ -73,34 +90,51 @@ ProxRig makes target layers react to the nearest of one or more driver layers
 
 Selecting one complete rig syncs the checkboxes and enables Update, Bake, and
 Remove. A damaged rig enables only Remove. Mixed or old selections disable
-mutation. Refresh is event-driven, with no polling.
+mutation. Refresh is event-driven, with no polling. The four options live
+only on the guide, not in the panel.
 
 ## Status messages
 
 Context: `Open a comp.` · `Select drivers.` · `2 drivers set.` ·
 `2 drivers · 3 targets ready.` · `2 drivers · 3 targets.` (rig selected) ·
-`Update to 2 drivers.` · `A driver is missing.` · `Damaged reaction selected.` ·
-`Mixed reactions selected.` · `Old reaction found.`
+`Update to 2 drivers.` · `Update adds 1 target.` ·
+`Update to 2 drivers, adds 1 target.` · `A driver is missing.` ·
+`Damaged reaction selected.` · `Mixed reactions selected.` ·
+`Old reaction found.`
 
 Results: `Reaction created.` · `Reaction updated.` · `Reaction baked.` ·
-`Bake cancelled.` · `Reaction removed.`
+`Bake cancelled.` · `Reaction removed.` · `1 target removed.`
 
 Expected refusals show their short reason in the status line (for example
 `Target is locked.`) with no dialog. Only unexpected After Effects errors show
 an alert, with `After Effects error.` in the status line. Names, counts, and
 details go in the tooltip.
 
+## Performance
+
+AE's expression engine is slow at math, so expressions stay lean:
+reactions read Position instead of calling `thisLayer.toWorld` (which also
+evaluated the other reactions), and the Move inversion exits early out of
+reach and tries the nearest driver first. `tests/ProxRig-Bench.jsx` times
+script-side evaluation of 100 targets × 3 drivers; on 2026-09-29 (AE 26.5,
+JavaScript engine) all four reactions took 430 ms per frame (Move alone 84,
+the other three 440, all options on 511). Script timing re-evaluates Position
+for each reading reaction, so it overstates render cost. Neither the render
+queue nor `saveFrameToPng` could be timed from a script in AE 26.5. Large
+rigs preview slowly; Bake before final renders.
+
 ## Tests
 
 - `tests/proxrig_smoke.js` loads the script's test API in Node. It covers
-  ownership metadata, reaction math, falloff, 2D and 3D, missing-resource
-  and self-reference fallbacks, Bake reduction, refusal errors, balanced undo groups, and no undo
-  group for refused actions, plus source guards (ES3 syntax, no polling, no
-  Null or Solid helpers, ASCII-only ExtendScript, no visible version numbers).
+  ownership metadata, reaction math, falloff, Inner Range, Combine,
+  Variation, Delay, 2D and 3D, missing-resource and self-reference fallbacks,
+  Bake reduction, refusal errors, balanced undo groups, and no undo group for
+  refused actions, plus source guards (ES3 syntax, no polling, no Null or
+  Solid helpers, ASCII-only ExtendScript, no visible version numbers).
 - `tests/ProxRig-SelfTest.jsx` runs unattended through the `AE_SELFTEST`
-  runner (57 cases). It covers the core API across layer kinds, frame rates,
-  inputs, repeat and cleanup, and forced mid-operation failures in Create,
-  Update, and Bake. It also builds the real panel,
-  drives it with `notify`, and captures narrow and wide screenshots with
-  `--shots`.
+  runner (63 cases). It covers the core API across layer kinds, frame rates,
+  inputs, options, adding and partially removing targets, repeat and cleanup,
+  and forced mid-operation failures in Create, Update, and Bake. It also
+  builds the real panel, drives it with `notify`, and captures narrow and
+  wide screenshots with `--shots`.
 - Manual checks: one-step Undo, docked-panel layout, and mouse-driven refresh.

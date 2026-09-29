@@ -155,15 +155,20 @@ function makeController(driverLayers, values) {
     };
 }
 
+// A driver at `point`, or at point(t) when `point` is a function of time.
 var driverIndex = 10;
 function makeDriver(point, rect, threeD) {
+    var at = typeof point === "function" ? point : function () { return point; };
+    var anchor = threeD ? [0, 0, 0] : [0, 0];
+    anchor.valueAtTime = function () { return threeD ? [0, 0, 0] : [0, 0]; };
     return {
         index: driverIndex++,
         hasVideo: true,
-        anchorPoint: threeD ? [0, 0, 0] : [0, 0],
+        anchorPoint: anchor,
         sourceRectAtTime: function () { return rect || { left: 0, top: 0, width: 0, height: 0 }; },
-        toWorld: function (value) {
-            return [point[0] + value[0], point[1] + value[1], (point[2] || 0) + (value[2] || 0)];
+        toWorld: function (value, t) {
+            var p = at(t || 0);
+            return [p[0] + value[0], p[1] + value[1], (p[2] || 0) + (value[2] || 0)];
         }
     };
 }
@@ -179,7 +184,9 @@ function build(id, kind, options) {
         hasMove: options.hasMove !== false,
         driverCount: options.driverCount || 1,
         dimensions: options.dimensions || 2,
-        offset: options.offset || [0, 0, 0]
+        offset: options.offset || [0, 0, 0],
+        lag: options.lag || 0,
+        seed: options.seed || 0
     });
 }
 
@@ -188,6 +195,7 @@ function evaluate(expression, options) {
         index: 1,
         hasParent: false,
         parent: null,
+        transform: { position: { value: options.position } },
         anchorPoint: options.anchorPoint || [0, 0],
         effect: function (name) {
             if (name !== "ProxRig") throw new Error("wrong link");
@@ -204,7 +212,7 @@ function evaluate(expression, options) {
         effect: layer.effect,
         thisComp: { layer: function (value) { return value; } },
         Math: Math,
-        time: 0
+        time: options.time || 0
     });
 }
 
@@ -296,15 +304,95 @@ close(evaluate(build("pr_test", "scale"), {
 close(evaluate(build("pr_test", "scale"), {
     value: [100, 100], position: [0, 0], controller: makeController([driverA], { Range: 1e9 })
 }), [130, 130], 0.001, "a huge Range did not give full strength");
+
+// Inner Range: full strength inside it, easing out to Range.
+function scaleAt(options) {
+    return evaluate(build("pr_opt", "scale", options), {
+        value: [100, 100], position: options.position || [0, 0], controller: options.controller, time: options.time
+    });
+}
+close(scaleAt({ controller: makeController([driverA], { "Inner Range": 50 }) }),
+    [126.666667, 126.666667], 0.001, "Inner Range falloff is wrong");
+close(scaleAt({ controller: makeController([driverA], { "Inner Range": 150 }) }),
+    [130, 130], 0.001, "a driver inside Inner Range was not full strength");
+close(scaleAt({ controller: makeController([driverA], { "Inner Range": 500 }) }),
+    [130, 130], 0.001, "Inner Range beyond Range broke the falloff");
+close(scaleAt({ controller: makeController([makeDriver([300, 0, 0])], { "Inner Range": 500 }) }),
+    [100, 100], 0.001, "Inner Range beyond Range reacted outside Range");
+
+// Combine: strengths add (capped at 1) and pulls add (capped at length 1).
+var left = makeDriver([-100, 0, 0]);
+close(scaleAt({ driverCount: 2, controller: makeController([left, driverA]) }),
+    [122.5, 122.5], 0.001, "nearest mode added drivers");
+close(scaleAt({ driverCount: 2, controller: makeController([left, driverA], { Combine: 1 }) }),
+    [130, 130], 0.001, "Combine did not add driver strengths");
+close(evaluate(build("pr_opt", "position", { driverCount: 2 }), {
+    value: [0, 0], position: [0, 0], controller: makeController([left, driverA], { Combine: 1, Move: 50 })
+}), [0, 0], 0.001, "Combine pulls from opposite drivers did not cancel");
+var corner = makeController([makeDriver([150, 0, 0]), makeDriver([0, 150, 0])], { Combine: 1, Move: 50 });
+var cornerMoved = evaluate(build("pr_opt", "position", { driverCount: 2 }),
+    { value: [0, 0], position: [0, 0], controller: corner });
+close(cornerMoved, [21.875, 21.875], 0.001, "Combine pull is wrong");
+close(scaleAt({ driverCount: 2, position: cornerMoved, controller: corner }),
+    [126.25, 126.25], 0.001, "Move changed Scale proximity in Combine mode");
+
+// AE returns Property objects, which are always truthy: options must read
+// their .value, or Combine turns on for every rig.
+function propertyObject(value) {
+    return { value: value, valueOf: function () { return value; } };
+}
+var objectControls = makeController([left, driverA]);
+objectControls.effect = (function (original) {
+    return function (name) {
+        if (name === "Combine" || name === "Inner Range") return function () { return propertyObject(0); };
+        return original(name);
+    };
+}(objectControls.effect));
+close(scaleAt({ driverCount: 2, controller: objectControls }),
+    [122.5, 122.5], 0.001, "an off Combine Property object turned Combine on");
+
+// Variation scales each target's amounts by 1 + Variation% * seed.
+close(scaleAt({ seed: 1, controller: makeController([driverA], { Variation: 50 }) }),
+    [133.75, 133.75], 0.001, "positive Variation is wrong");
+close(scaleAt({ seed: -1, controller: makeController([driverA], { Variation: 50 }) }),
+    [111.25, 111.25], 0.001, "negative Variation is wrong");
+close(scaleAt({ seed: 1, controller: makeController([driverA]) }),
+    [122.5, 122.5], 0.001, "a seed changed the result without Variation");
+var varied = makeController([driverA], { Variation: 100, Move: 50 });
+var variedMoved = evaluate(build("pr_opt", "position", { seed: 0.5 }),
+    { value: [0, 0], position: [0, 0], controller: varied });
+close(variedMoved, [56.25, 0], 0.001, "Variation did not scale Move");
+close(scaleAt({ seed: 0.5, position: variedMoved, controller: varied }),
+    [133.75, 133.75], 0.001, "Variation broke the Move inversion");
+
+// Delay reads the drivers Delay * lag / Range seconds earlier.
+var moving = makeDriver(function (t) { return [100 + 100 * t, 0, 0]; });
+close(scaleAt({ time: 1, lag: 100, controller: makeController([moving]) }),
+    [100, 100], 0.001, "a lag changed the result without Delay");
+close(scaleAt({ time: 1, lag: 100, controller: makeController([moving], { Delay: 1 }) }),
+    [113.125, 113.125], 0.001, "Delay did not read the earlier driver position");
+close(scaleAt({ time: 1, lag: 100, controller: makeController([moving], { Delay: -1 }) }),
+    [100, 100], 0.001, "a negative Delay looked into the future");
+var delayed = makeController([moving], { Delay: 1, Move: 50 });
+var delayedMoved = evaluate(build("pr_opt", "position", { lag: 100 }),
+    { value: [0, 0], position: [0, 0], controller: delayed, time: 1 });
+close(delayedMoved, [21.875, 0], 0.001, "Delay did not apply to Move");
+close(scaleAt({ time: 1, lag: 100, position: delayedMoved, controller: delayed }),
+    [113.125, 113.125], 0.001, "Delay broke the Move inversion");
+
 // AE re-points a deleted guide or driver link to the control's own layer.
 var selfLinkedLayer = {
     index: 1,
     hasParent: false,
+    transform: { position: { value: [0, 0] } },
     anchorPoint: [0, 0],
     // A target that happens to hold Range, Scale, and Driver-like controls.
     effect: function (name) {
         var values = { ProxRig: null, Range: 200, Scale: 30, "Driver 1": driverA };
-        return function () { return name === "ProxRig" ? selfLinkedLayer : values[name]; };
+        return function () {
+            if (name === "ProxRig") return selfLinkedLayer;
+            return values[name] === undefined ? 0 : values[name];
+        };
     },
     toWorld: function (value) { return [value[0], value[1], 0]; }
 };
@@ -317,6 +405,7 @@ guideAsDriver.effect = (function (original) {
 }(guideAsDriver.effect));
 guideAsDriver.hasVideo = true;
 guideAsDriver.anchorPoint = [0, 0];
+guideAsDriver.anchorPoint.valueAtTime = function () { return [0, 0]; };
 guideAsDriver.sourceRectAtTime = function () { return { left: 0, top: 0, width: 0, height: 0 }; };
 guideAsDriver.toWorld = function (value) { return [value[0], value[1], 0]; };
 close(evaluate(build("pr_test", "scale"), { value: [100, 100], position: [0, 0], controller: guideAsDriver }),

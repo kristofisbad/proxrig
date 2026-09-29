@@ -21,6 +21,16 @@
     var SLIDER = "ADBE Slider Control";
     var LAYER_CONTROL = "ADBE Layer Control";
     var MAX_BAKE_SAMPLES = 20000;
+
+    // Optional guide controls. Their defaults leave the reaction unchanged,
+    // and a missing one reads as its default, so rigs made before they
+    // existed stay complete until Update adds them.
+    var OPTION_DEFS = [
+        { name: "Inner Range", matchName: SLIDER, defaultValue: 0 },
+        { name: "Delay", matchName: SLIDER, defaultValue: 0 },
+        { name: "Variation", matchName: SLIDER, defaultValue: 0 },
+        { name: "Combine", matchName: "ADBE Checkbox Control", defaultValue: 0 }
+    ];
     var instanceCounter = 0;
     var testFault = "";
 
@@ -241,6 +251,8 @@
         if (data.linkName) line += "link=" + data.linkName + ";";
         if (data.props) line += "props=" + data.props.join(",") + ";";
         if (data.offset) line += "offset=" + data.offset.join(",") + ";";
+        if (data.lag !== undefined) line += "lag=" + data.lag + ";";
+        if (data.seed !== undefined) line += "seed=" + data.seed + ";";
         return line;
     }
 
@@ -483,6 +495,9 @@
     function generatedControllerEffectKind(effect) {
         if (!effect) return "";
         if (effect.name === RANGE_NAME && effect.matchName === SLIDER) return RANGE_NAME;
+        for (var o = 0; o < OPTION_DEFS.length; o++) {
+            if (effect.name === OPTION_DEFS[o].name && effect.matchName === OPTION_DEFS[o].matchName) return effect.name;
+        }
         for (var i = 0; i < PROPERTY_DEFS.length; i++) {
             if (effect.name === PROPERTY_DEFS[i].effectName &&
                     effect.matchName === PROPERTY_DEFS[i].effectMatchName) {
@@ -603,6 +618,7 @@
 
     function validateUpdateControlIdentity(controller, members, instanceId) {
         var names = [RANGE_NAME];
+        for (var o = 0; o < OPTION_DEFS.length; o++) names.push(OPTION_DEFS[o].name);
         for (var p = 0; p < PROPERTY_DEFS.length; p++) names.push(PROPERTY_DEFS[p].effectName);
         for (var n = 0; n < names.length; n++) {
             if (effectMatchCount(controller, names[n], null) > 1) {
@@ -710,6 +726,9 @@
     function orderControllerEffects(controller, propertyIds, driverCount) {
         var ordered = [{ name: RANGE_NAME, matchName: SLIDER }];
         var i;
+        for (i = 0; i < OPTION_DEFS.length; i++) {
+            ordered.push({ name: OPTION_DEFS[i].name, matchName: OPTION_DEFS[i].matchName });
+        }
         for (i = 0; i < propertyIds.length; i++) {
             var definition = propertyDef(propertyIds[i]);
             ordered.push({ name: definition.effectName, matchName: definition.effectMatchName });
@@ -729,6 +748,9 @@
     function ensureControllerEffects(controller, drivers, propertyIds, addedNames) {
         ensureEffect(controller, RANGE_NAME, SLIDER, DEFAULT_RANGE, addedNames);
         var i;
+        for (i = 0; i < OPTION_DEFS.length; i++) {
+            ensureEffect(controller, OPTION_DEFS[i].name, OPTION_DEFS[i].matchName, OPTION_DEFS[i].defaultValue, addedNames);
+        }
         for (i = 0; i < propertyIds.length; i++) {
             var definition = propertyDef(propertyIds[i]);
             ensureEffect(controller, definition.effectName, definition.effectMatchName,
@@ -820,44 +842,76 @@
 
     // ========== EXPRESSION BUILDER ==========
 
+    // Shared expression helpers. center(L,t) is a driver's world center at
+    // time t: the visible-bounds center for 2D layers, the anchor for 3D.
+    var EXPRESSION_HELPERS = [
+        "function cl(v,a,b){return Math.max(a,Math.min(b,v));}",
+        "function xyz(v){return [v[0],v[1],v.length>2?v[2]:0];}",
+        "function ds(a,b){var x=a[0]-b[0],y=a[1]-b[1],z=a[2]-b[2];return Math.sqrt(x*x+y*y+z*z);}",
+        "function center(L,t){try{if(!L.hasVideo)return null;var a=L.anchorPoint.valueAtTime(t);if(a.length>2)return xyz(L.toWorld(a,t));var r=L.sourceRectAtTime(t,false);return xyz(L.toWorld([r.left+r.width/2,r.top+r.height/2,0],t));}catch(e){return null;}}"
+    ];
+
     // Distance is true XYZ distance. A 2D point is deliberately padded with
     // Z=0, while 3D targets use their anchor point rather than source bounds.
-    // Any missing guide, control, or driver returns the underlying value.
+    // Any missing guide, Range, amount, or driver returns the underlying
+    // value; a missing option control reads as its neutral default.
+    //
+    // Per target, `lag` (px, measured at Create/Update) and `seed` (-1..1)
+    // are fixed literals: Delay reads the drivers `Delay * lag / Range`
+    // seconds earlier, and Variation scales the amount by 1 + Variation% * seed.
     function buildExpression(config) {
         var unmove = config.kind !== "position" && config.hasMove;
-        var lines = [];
-        lines.push(EXPRESSION_TAG + ":" + config.instanceId + ":" + config.kind);
-        lines.push("function cl(v,a,b){return Math.max(a,Math.min(b,v));}");
-        lines.push("function xyz(v){return [v[0],v[1],v.length>2?v[2]:0];}");
-        lines.push("function center(L){try{if(!L.hasVideo)return null;var a=L.anchorPoint;if(a.length>2)return xyz(L.toWorld(a));var r=L.sourceRectAtTime(time,false),c=[r.left+r.width/2,r.top+r.height/2,0];return xyz(L.toWorld(c));}catch(e){return null;}}");
-        lines.push("function fall(d,r){var u=cl(d/r,0,1);return 1-u*u;}");
-        lines.push("function near(q,pts){var bi=-1,bd=1e100;for(var n=0;n<pts.length;n++){var x=pts[n][0]-q[0],y=pts[n][1]-q[1],z=pts[n][2]-q[2],d=Math.sqrt(x*x+y*y+z*z);if(d<bd){bd=d;bi=n;}}return [bi,bd];}");
-        if (unmove) {
-            // Other reactions see the evaluated Position. Reverse the owned
-            // Move result so every reaction measures the same base center.
-            lines.push("function unmove(q,pts,r,a){if(!q||!pts.length||Math.abs(a)<0.000001)return q;var out=null,oe=1e100;for(var j=0;j<pts.length;j++){var g=[q[0],q[1],q[2]];for(var k=0;k<20;k++){var x=pts[j][0]-g[0],y=pts[j][1]-g[1],z=pts[j][2]-g[2],d=Math.sqrt(x*x+y*y+z*z),f=fall(d,r),ng=d>0.000001?[q[0]-x/d*f*a,q[1]-y/d*f*a,q[2]-z/d*f*a]:[q[0],q[1],q[2]],ch=Math.sqrt((ng[0]-g[0])*(ng[0]-g[0])+(ng[1]-g[1])*(ng[1]-g[1])+(ng[2]-g[2])*(ng[2]-g[2]));g=ng;if(ch<0.0001)break;}var h=near(g,pts);if(h[0]===j){x=pts[j][0]-g[0];y=pts[j][1]-g[1];z=pts[j][2]-g[2];d=Math.sqrt(x*x+y*y+z*z);f=fall(d,r);var px=g[0],py=g[1],pz=g[2];if(d>0.000001){px+=x/d*f*a;py+=y/d*f*a;pz+=z/d*f*a;}var e=Math.sqrt((px-q[0])*(px-q[0])+(py-q[1])*(py-q[1])+(pz-q[2])*(pz-q[2]));if(e<oe&&e<0.01){oe=e;out=g;}}}return out||q;}");
-        }
+        var lines = [EXPRESSION_TAG + ":" + config.instanceId + ":" + config.kind];
+        lines = lines.concat(EXPRESSION_HELPERS);
         lines.push("function react(base){");
         lines.push('var C=null;try{C=effect("' + escapeExpressionString(config.linkName) + '")(1);if(C&&!C.effect)C=thisComp.layer(C);}catch(e){C=null;}');
         // A deleted guide or driver reads as the control's own layer.
         lines.push("if(!C||C.index===thisLayer.index)return base;");
         lines.push('var R,amt;try{R=Math.max(0.001,C.effect("' + RANGE_NAME + '")(1));amt=C.effect("' +
             escapeExpressionString(config.amountName) + '")(1);}catch(e){return base;}');
+        // Read .value explicitly: a Property object is always truthy.
+        lines.push("function opt(n){try{var p=C.effect(n)(1),v=p&&p.value!==undefined?p.value:p;return isFinite(v)?+v:0;}catch(e){return 0;}}");
+        lines.push('var I=cl(opt("Inner Range"),0,R),K=opt("Combine")?1:0,vf=1+opt("Variation")/100*' +
+            numberLiteral(config.seed || 0) + ";");
+        lines.push('var td=time-Math.max(0,opt("Delay"))*cl(' + numberLiteral(config.lag || 0) + "/R,0,1);");
+        // Strength: 1 inside Inner Range, easing out (1-u^2) to 0 at Range.
+        lines.push("function fall(d){if(d<=I)return 1;var w=R-I;if(w<0.001)return 0;var u=cl((d-I)/w,0,1);return 1-u*u;}");
+        // [strength, pull vector]. Nearest: the nearest driver only. Combine:
+        // strengths add up to 1 and pulls add up to length 1.
+        lines.push("function field(q,pts){var s=0,v=[0,0,0],bd=1e100;for(var n=0;n<pts.length;n++){var x=pts[n][0]-q[0],y=pts[n][1]-q[1],z=pts[n][2]-q[2],d=Math.sqrt(x*x+y*y+z*z),w=fall(d),u=d>0.000001?[x/d*w,y/d*w,z/d*w]:[0,0,0];if(K){s+=w;v=[v[0]+u[0],v[1]+u[1],v[2]+u[2]];}else if(d<bd){bd=d;s=w;v=u;}}if(K){s=Math.min(1,s);var m=Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);if(m>1)v=[v[0]/m,v[1]/m,v[2]/m];}return [s,v[0],v[1],v[2]];}");
+        if (unmove) {
+            // Other reactions see the evaluated Position. Invert the owned Move
+            // so every reaction measures the same pre-Move center. Move shifts
+            // a layer by at most |a|, so with every driver beyond Range + |a|
+            // nothing moved. Nearest mode solves per driver (the field jumps
+            // between drivers), nearest to the moved point first, and keeps
+            // the first solution whose nearest driver matches. AE's expression
+            // engine is slow at math, so this stays lean.
+            lines.push("function unmove(q,pts,a){if(!q||!pts.length||Math.abs(a)<0.000001)return q;" +
+                "var dq=[],reach=R+Math.abs(a),inReach=false;for(var n=0;n<pts.length;n++){dq.push(ds(pts[n],q));if(dq[n]<reach)inReach=true;}if(!inReach)return q;" +
+                "function fwd(g){var f=field(g,pts);return [g[0]+f[1]*a,g[1]+f[2]*a,g[2]+f[3]*a];}" +
+                "function solve(pp){var g=[q[0],q[1],q[2]];for(var k=0;k<20;k++){var f=field(g,pp),ng=[q[0]-f[1]*a,q[1]-f[2]*a,q[2]-f[3]*a],ch=ds(ng,g);g=ng;if(ch<0.01)break;}return g;}" +
+                "if(K){var g=solve(pts);return ds(fwd(g),q)<0.05?g:q;}" +
+                "var tried=[];for(var t=0;t<pts.length;t++){var j=-1;for(n=0;n<pts.length;n++)if(!tried[n]&&dq[n]<reach&&(j<0||dq[n]<dq[j]))j=n;if(j<0)break;tried[j]=true;" +
+                "var c=solve([pts[j]]),bi=0;for(n=1;n<pts.length;n++)if(ds(pts[n],c)<ds(pts[bi],c))bi=n;if(bi===j&&ds(fwd(c),q)<0.05)return c;}return q;}");
+        }
         if (config.kind === "position") {
             lines.push("var anchor=thisLayer.hasParent?xyz(thisLayer.parent.toWorld(base)):xyz(base);");
         } else {
-            lines.push("var anchor=null;try{anchor=xyz(thisLayer.toWorld(thisLayer.anchorPoint));}catch(e){}");
+            // The anchor sits at Position in parent space. Reading Position
+            // directly avoids thisLayer.toWorld, which would also evaluate this
+            // layer's other reaction expressions every frame.
+            lines.push("var anchor=null;try{var P=thisLayer.transform.position.value;anchor=thisLayer.hasParent?xyz(thisLayer.parent.toWorld(P)):xyz(P);}catch(e){}");
         }
         lines.push("var off=[" + numberLiteral(config.offset[0]) + "," + numberLiteral(config.offset[1]) + "," + numberLiteral(config.offset[2]) + "];");
         lines.push("var ov=off;try{if(thisLayer.hasParent)ov=xyz(thisLayer.parent.toWorldVec(off));}catch(e){}");
         lines.push("var me=anchor?[anchor[0]+ov[0],anchor[1]+ov[1],anchor[2]+ov[2]]:null;");
-        lines.push("var pts=[];for(var i=1;i<=" + config.driverCount + ";i++){try{var L=C.effect(\"" + DRIVER_PREFIX + "\"+i)(1);if(L&&!L.toWorld)L=thisComp.layer(L);if(L.index===C.index)continue;var p=center(L);if(p)pts.push(p);}catch(e){}}");
-        if (unmove) lines.push('try{me=unmove(me,pts,R,C.effect("Move")(1));}catch(e){}');
-        lines.push("var hit=me?near(me,pts):[-1,1e100];if(hit[0]<0)return base;");
-        lines.push("var nearest=pts[hit[0]],best=hit[1],strength=fall(best,R);");
+        lines.push("var pts=[];for(var i=1;i<=" + config.driverCount + ";i++){try{var L=C.effect(\"" + DRIVER_PREFIX + "\"+i)(1);if(L&&!L.toWorld)L=thisComp.layer(L);if(L.index===C.index)continue;var p=center(L,td);if(p)pts.push(p);}catch(e){}}");
+        if (unmove) lines.push('try{me=unmove(me,pts,opt("Move")*vf);}catch(e){}');
+        lines.push("if(!me||!pts.length)return base;");
+        lines.push("var f=field(me,pts),strength=f[0];amt*=vf;");
         if (config.kind === "position") {
-            lines.push("var dx=0,dy=0,dz=0;if(best>0.000001){dx=(nearest[0]-me[0])/best;dy=(nearest[1]-me[1])/best;dz=(nearest[2]-me[2])/best;}");
-            lines.push("var world=[anchor[0]+dx*strength*amt,anchor[1]+dy*strength*amt,anchor[2]+dz*strength*amt];");
+            lines.push("var world=[anchor[0]+f[1]*amt,anchor[1]+f[2]*amt,anchor[2]+f[3]*amt];");
             lines.push("var local=thisLayer.hasParent?thisLayer.parent.fromWorld(world):world;");
             lines.push(config.dimensions === 3 ? "return local;" : "return [local[0],local[1]];");
         } else if (config.kind === "scale") {
@@ -880,7 +934,8 @@
         if (error) throw new Error(error);
     }
 
-    function applyReaction(property, id, instanceId, linkName, propertyIds, driverCount, offset) {
+    // `target` carries the per-target literals: offset, lag, seed.
+    function applyReaction(property, id, instanceId, linkName, propertyIds, driverCount, target) {
         var definition = propertyDef(id);
         setAndValidateExpression(property, buildExpression({
             instanceId: instanceId,
@@ -890,8 +945,49 @@
             hasMove: arrayIndexOf(propertyIds, "position") !== -1,
             driverCount: driverCount,
             dimensions: property.value.length === 3 ? 3 : 2,
-            offset: offset
+            offset: target.offset,
+            lag: target.lag,
+            seed: target.seed
         }));
+    }
+
+    function newSeed() {
+        return Math.round((Math.random() * 2 - 1) * 1000) / 1000;
+    }
+
+    // Measures each target's distance (px) from its pre-Move center to the
+    // nearest driver at `time`. Scripts have no toWorld, so a temporary
+    // expression on a slider on the guide does the math and is then removed.
+    // Owned Position expressions are switched off while measuring; callers
+    // re-apply them. Returns 0 for a target it cannot measure.
+    function measureLags(controller, targets, offsets, drivers, time) {
+        var lags = [];
+        var probeName = uniqueEffectName(controller, "ProxRig measure");
+        addNamedEffect(controller, SLIDER, probeName);
+        try {
+            var driverIndexes = [];
+            for (var d = 0; d < drivers.length; d++) driverIndexes.push(drivers[d].index);
+            for (var i = 0; i < targets.length; i++) {
+                var position = targetProperty(targets[i], "position");
+                if (position && expressionIsOurs(position)) position.expressionEnabled = false;
+                var slider = findEffect(controller, probeName, SLIDER).property(1);
+                slider.expression = EXPRESSION_HELPERS.join("\n") + "\n" +
+                    "var T=thisComp.layer(" + targets[i].index + "),P=T.transform.position.value;" +
+                    "var a=T.hasParent?xyz(T.parent.toWorld(P)):xyz(P),off=[" + offsets[i].join(",") + "],ov=off;" +
+                    "try{if(T.hasParent)ov=xyz(T.parent.toWorldVec(off));}catch(e){}" +
+                    "var me=[a[0]+ov[0],a[1]+ov[1],a[2]+ov[2]],best=1e100,ix=[" + driverIndexes.join(",") + "];" +
+                    "for(var n=0;n<ix.length;n++){var p=center(thisComp.layer(ix[n]),time);if(p)best=Math.min(best,ds(p,me));}" +
+                    "best<1e99?best:0;";
+                var lag = 0;
+                try {
+                    if (!slider.expressionError) lag = slider.valueAtTime(time, false);
+                } catch (readError) {}
+                lags.push(isFinite(lag) && lag > 0 ? Math.round(lag * 1000) / 1000 : 0);
+            }
+        } finally {
+            removeEffect(findEffect(controller, probeName, SLIDER));
+        }
+        return lags;
     }
 
     // ========== VALIDATION ==========
@@ -990,20 +1086,20 @@
                 controller.guideLayer = true;
                 controller.comment = buildRigLine({ id: instanceId, role: "controller", props: propertyIds });
                 ensureControllerEffects(controller, drivers, propertyIds, null);
+                var offsets = [];
+                var links = [];
                 for (i = 0; i < targets.length; i++) {
-                    var offset = twoDVisibleCenterOffset(targets[i], comp.time);
-                    var linkName = ensureTargetLink(targets[i], controller, "", addedLinks);
+                    offsets.push(twoDVisibleCenterOffset(targets[i], comp.time));
+                    links.push(ensureTargetLink(targets[i], controller, "", addedLinks));
+                }
+                var lags = measureLags(controller, targets, offsets, drivers, comp.time);
+                for (i = 0; i < targets.length; i++) {
+                    var target = { offset: offsets[i], lag: lags[i], seed: newSeed() };
                     for (p = 0; p < propertyIds.length; p++) {
                         applyReaction(targetProperty(targets[i], propertyIds[p]), propertyIds[p],
-                            instanceId, linkName, propertyIds, drivers.length, offset);
+                            instanceId, links[i], propertyIds, drivers.length, target);
                     }
-                    writeRigData(targets[i], {
-                        id: instanceId,
-                        role: "target",
-                        linkName: linkName,
-                        props: propertyIds,
-                        offset: offset
-                    });
+                    writeTargetData(targets[i], instanceId, links[i], propertyIds, target);
                     faultPoint("create");
                 }
                 selectLayers(comp, [controller]);
@@ -1022,13 +1118,31 @@
         return { id: instanceId, controller: controller, count: targets.length };
     }
 
-    function updateRig(comp, instanceId, drivers, propertyIds) {
+    function writeTargetData(layer, instanceId, linkName, propertyIds, target) {
+        writeRigData(layer, {
+            id: instanceId,
+            role: "target",
+            linkName: linkName,
+            props: propertyIds,
+            offset: target.offset,
+            lag: target.lag,
+            seed: target.seed
+        });
+    }
+
+    // Rebuilds one rig with `drivers` and `propertyIds`. `additions` are new
+    // target layers joining the rig; existing targets keep their seed.
+    function updateRig(comp, instanceId, drivers, propertyIds, additions) {
         var controllers = findControllers(comp, instanceId);
         if (controllers.length > 1) throw refuse("This reaction has duplicate guides. Use Remove.");
         if (controllers.length === 0) throw refuse("The guide is missing. Use Remove.");
         var controller = controllers[0];
         var members = findRigMembers(comp, instanceId);
         if (members.length === 0) throw refuse("No targets remain. Use Remove.");
+        var existingCount = members.length;
+        for (var n = 0; additions && n < additions.length; n++) {
+            if (!layerInArray(members, additions[n])) members.push(additions[n]);
+        }
         validateDrivers(comp, drivers);
         validateDriverControls(controller);
         validateUpdateControlIdentity(controller, members, instanceId);
@@ -1052,28 +1166,30 @@
             try {
                 if (wasLocked) controller.locked = false;
                 ensureControllerEffects(controller, drivers, propertyIds, addedControls);
+                var offsets = [];
+                var links = [];
+                var seeds = [];
                 for (i = 0; i < members.length; i++) {
-                    var offset = twoDVisibleCenterOffset(members[i], comp.time);
-                    var linkName = ensureTargetLink(members[i], controller,
-                        targetLinkName(members[i], instanceId), addedLinks);
+                    var data = parseRigLine(members[i].comment);
+                    var seed = data && data.seed !== undefined ? parseFloat(data.seed) : NaN;
+                    seeds.push(isFinite(seed) ? seed : newSeed());
+                    offsets.push(twoDVisibleCenterOffset(members[i], comp.time));
+                    links.push(ensureTargetLink(members[i], controller, targetLinkName(members[i], instanceId), addedLinks));
+                }
+                var lags = measureLags(controller, members, offsets, drivers, comp.time);
+                for (i = 0; i < members.length; i++) {
+                    var target = { offset: offsets[i], lag: lags[i], seed: seeds[i] };
                     for (p = 0; p < PROPERTY_DEFS.length; p++) {
                         var id = PROPERTY_DEFS[p].id;
                         var property = targetProperty(members[i], id);
                         if (!property) continue;
                         if (arrayIndexOf(propertyIds, id) !== -1) {
-                            applyReaction(property, id, instanceId, linkName, propertyIds,
-                                drivers.length, offset);
+                            applyReaction(property, id, instanceId, links[i], propertyIds, drivers.length, target);
                         } else if (expressionOwnedBy(property.expression, instanceId, id)) {
                             property.expression = "";
                         }
                     }
-                    writeRigData(members[i], {
-                        id: instanceId,
-                        role: "target",
-                        linkName: linkName,
-                        props: propertyIds,
-                        offset: offset
-                    });
+                    writeTargetData(members[i], instanceId, links[i], propertyIds, target);
                     faultPoint("update");
                 }
                 writeRigData(controller, { id: instanceId, role: "controller", props: propertyIds });
@@ -1100,7 +1216,7 @@
                 try { controller.locked = wasLocked; } catch (lockError) {}
             }
         });
-        return { controller: controller, count: members.length };
+        return { controller: controller, count: members.length, added: members.length - existingCount };
     }
 
     // ========== REMOVE ==========
@@ -1135,12 +1251,23 @@
         return 1;
     }
 
-    // Works on complete and damaged rigs. Duplicate guides and guides with
-    // user content are detached rather than deleted.
-    function removeRig(comp, instanceId) {
+    // Works on complete and damaged rigs. With `onlyTargets`, removes just
+    // those targets and keeps the guide, unless they are all of its targets.
+    // Duplicate guides and guides with user content are detached, not deleted.
+    function removeRig(comp, instanceId, onlyTargets) {
         var controllers = findControllers(comp, instanceId);
         var controller = controllers.length === 1 ? controllers[0] : null;
         var members = findRigMembers(comp, instanceId);
+        var partial = false;
+        if (onlyTargets) {
+            var chosen = [];
+            for (var m = 0; m < members.length; m++) {
+                if (layerInArray(onlyTargets, members[m])) chosen.push(members[m]);
+            }
+            partial = chosen.length < members.length;
+            members = chosen;
+        }
+        if (partial) controllers = [];
         var removed = 0;
         var linksKept = 0;
         for (var i = 0; i < members.length; i++) {
@@ -1181,6 +1308,7 @@
         if (members.length > 0) selectLayers(comp, members);
         return {
             layers: members.length,
+            partial: partial,
             expressions: removed,
             controlsKept: controlsKept,
             linksKept: linksKept
@@ -1450,6 +1578,9 @@
         if (effectMatchCount(controller, RANGE_NAME, SLIDER) !== 1) return false;
         var i;
         var p;
+        for (i = 0; i < OPTION_DEFS.length; i++) {
+            if (effectMatchCount(controller, OPTION_DEFS[i].name, null) > 1) return false;
+        }
         for (p = 0; p < propertyIds.length; p++) {
             var definition = propertyDef(propertyIds[p]);
             if (effectMatchCount(controller, definition.effectName, definition.effectMatchName) !== 1) return false;
@@ -1513,7 +1644,8 @@
         bakeButton.alignment = ["fill", "center"];
         removeButton.alignment = ["fill", "center"];
         bakeButton.helpTip = "Replaces the reaction with keyframes over the work area.";
-        removeButton.helpTip = "Removes the reaction and restores the original values.";
+        removeButton.helpTip = "Removes the selected targets, or the whole reaction when its guide is selected, " +
+            "and restores the original values.";
 
         var status = win.add("statictext", undefined, "");
         status.alignment = ["fill", "top"];
@@ -1623,7 +1755,24 @@
             }
         }
 
-        function showRig(comp, instanceId) {
+        // Selected layers outside any reaction join the selected rig on Update.
+        function rigAdditions(layers, drivers) {
+            var result = [];
+            for (var i = 0; i < layers.length; i++) {
+                if (!layerRigId(layers[i]) && !layerInArray(drivers, layers[i])) result.push(layers[i]);
+            }
+            return result;
+        }
+
+        function selectionHasGuide(layers, instanceId) {
+            for (var i = 0; i < layers.length; i++) {
+                var data = parseRigLine(layers[i].comment);
+                if (data && data.role === "controller" && data.id === instanceId) return true;
+            }
+            return false;
+        }
+
+        function showRig(comp, instanceId, layers) {
             applyButton.text = "Update";
             if (!rigStructureIsComplete(comp, instanceId)) {
                 applyButton.enabled = false;
@@ -1640,19 +1789,25 @@
             var members = findRigMembers(comp, instanceId);
             var details = "Targets: " + layerNames(members) + ". Drivers: " +
                 (rigDrivers.length > 0 ? layerNames(rigDrivers) : "none linked") + ".";
-            if (driversPending) {
-                var drivers = validStoredDrivers(comp);
-                applyButton.enabled = drivers.length > 0 && drivers.length === storedDrivers.length;
-                setStatus("Update to " + countText(drivers.length, "driver") + ".",
-                    details + " Update replaces the drivers with " + layerNames(drivers) + ".");
-            } else if (rigDrivers.length !== driverCount) {
+            if (!driversPending && rigDrivers.length !== driverCount) {
                 applyButton.enabled = false;
                 setStatus("A driver is missing.", details + " Re-point the Driver control, or set drivers and Update.");
-            } else {
-                applyButton.enabled = true;
-                setStatus(countText(driverCount, "driver") + " \u00b7 " + countText(members.length, "target") + ".",
-                    details);
+                return;
             }
+            var drivers = driversPending ? validStoredDrivers(comp) : rigDrivers;
+            var additions = rigAdditions(layers, drivers);
+            var changes = [];
+            if (driversPending) {
+                changes.push("to " + countText(drivers.length, "driver"));
+                details += " Update replaces the drivers with " + layerNames(drivers) + ".";
+            }
+            if (additions.length > 0) {
+                changes.push("adds " + countText(additions.length, "target"));
+                details += " Update adds " + layerNames(additions) + ".";
+            }
+            applyButton.enabled = drivers.length > 0 && (!driversPending || drivers.length === storedDrivers.length);
+            setStatus(changes.length > 0 ? "Update " + changes.join(", ") + "." :
+                countText(driverCount, "driver") + " \u00b7 " + countText(members.length, "target") + ".", details);
         }
 
         function showNew(comp) {
@@ -1696,7 +1851,7 @@
             contextSignature = signature;
             var context = selectionContext(comp, layers);
             if (context.mode === "rig") {
-                showRig(comp, context.id);
+                showRig(comp, context.id, layers);
             } else if (context.mode === "old") {
                 applyButton.text = "Create";
                 applyButton.enabled = false;
@@ -1765,10 +1920,11 @@
                         drivers = controllerDrivers(controller, comp);
                         if (drivers.length !== driverEffects(controller).length) throw refuse("A driver is missing.");
                     }
-                    result = updateRig(comp, context.id, drivers, ids);
+                    result = updateRig(comp, context.id, drivers, ids, rigAdditions(selectedLayersCopy(comp), drivers));
                     driversPending = false;
                     return ["Reaction updated.", countText(result.count, "target") + " updated with " +
-                        countText(drivers.length, "driver") + "."];
+                        countText(drivers.length, "driver") + "." +
+                        (result.added > 0 ? " " + countText(result.added, "target") + " added." : "")];
                 }
                 if (context.mode === "old") throw refuse("Old reaction found.");
                 if (context.mode === "mixed") throw refuse("Mixed reactions selected.");
@@ -1796,12 +1952,20 @@
         removeButton.onClick = function () {
             runAction(function (comp, context) {
                 if (context.mode !== "rig") throw refuse("Select a reaction.");
+                // Selected targets only, or the whole reaction when its guide
+                // is selected.
+                var selected = selectedLayersCopy(comp);
+                var whole = selectionHasGuide(selected, context.id);
                 var result = null;
                 withUndoGroup("Remove ProxRig reaction", function () {
-                    result = removeRig(comp, context.id);
+                    result = removeRig(comp, context.id, whole ? null : selected);
                 });
-                return ["Reaction removed.", countText(result.expressions, "expression") + " removed from " +
-                    countText(result.layers, "target") + "." + cleanupDetails(result)];
+                var details = countText(result.expressions, "expression") + " removed from " +
+                    countText(result.layers, "target") + "." + cleanupDetails(result);
+                if (result.partial) {
+                    return [countText(result.layers, "target") + " removed.", details + " The rest of the reaction stays."];
+                }
+                return ["Reaction removed.", details];
             });
         };
 

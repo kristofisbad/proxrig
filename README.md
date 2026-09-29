@@ -1,6 +1,6 @@
 # ProxRig
 
-Makes layers react to the nearest driver with Move, Scale, Rotate, or Opacity.
+Makes layers react to nearby drivers with Move, Scale, Rotate, or Opacity.
 Scale is enabled by default, and the reaction uses a fixed ease-out falloff.
 
 ## Quick start
@@ -8,27 +8,44 @@ Scale is enabled by default, and the reaction uses a fixed ease-out falloff.
 1. Select one or more driver layers and click **Set drivers**.
 2. Select the target layers.
 3. Choose the reactions and click **Create**.
-4. Adjust **Range** and the enabled reaction amounts on the generated
-   **ProxRig** guide layer.
-
-Range is measured in composition pixels. All enabled reactions share the same
-proximity strength, so changing Move does not weaken or amplify Scale, Rotate,
-or Opacity. Negative amounts push away (Move) or fade out (Opacity).
+4. Adjust the controls on the generated **ProxRig** guide layer.
 
 The drivers stay set until you click **Set drivers** again, so you can create
 more reactions with the same drivers.
+
+## Guide controls
+
+- **Range**: how far (in composition pixels) a driver reaches.
+- **Inner Range**: layers closer than this react at full strength; the
+  reaction fades out between Inner Range and Range. 0 fades from the start.
+- **Delay**: seconds of lag for layers at the edge of Range, so farther layers
+  react later and the reaction ripples outward. 0 is off.
+- **Variation**: percent of random difference between layers, so they don't
+  all react the same. 0 is off.
+- **Combine**: when on, all drivers add together; when off, only the nearest
+  driver counts.
+- **Move**, **Scale**, **Rotate**, **Opacity**: how strongly each checked
+  reaction responds. Negative amounts push away (Move) or fade out (Opacity).
+- **Driver 1**, **Driver 2**, …: the drivers. You can point one at a different
+  layer directly.
+
+All reactions share the same strength, so changing Move does not weaken or
+amplify Scale, Rotate, or Opacity. Delay measures each layer's distance when
+you click Create or Update; click Update after rearranging layers.
 
 ## Changing a reaction
 
 Select any layer of a reaction (a target or its guide):
 
-- **Update** applies the checked reactions. If you set new drivers first, the
-  status line says so and Update uses them.
-- You can also re-point a guide's **Driver** Layer Control directly.
-- **Bake** replaces the reaction with ordinary keyframes over the work area.
-- **Remove** restores the original values right away. It also cleans up a
-  damaged reaction, such as one whose guide was deleted. Anything you added
-  to the guide is kept.
+- **Update** applies the checked reactions. To add layers, select them
+  together with the reaction and click Update. If you set new drivers first,
+  Update uses them. The status line says what Update will do.
+- **Bake** replaces the whole reaction with ordinary keyframes over the work
+  area.
+- **Remove** restores the original values right away. With only some targets
+  selected it removes just those; with the guide selected it removes the whole
+  reaction. It also cleans up a damaged reaction, such as one whose guide was
+  deleted. Anything you added to the guide is kept.
 
 If you delete the guide, a driver, **Range**, or an amount control, the
 reaction switches off and the layer shows its own values.
@@ -38,6 +55,8 @@ details.
 
 ## Limits
 
-Cameras and lights can't be drivers or targets. Visible 2D centers ignore
-Glow, Blur, and other effect halos. Reactions made by older ProxRig versions
-show **Old reaction found.** and are left untouched.
+Large reactions (hundreds of targets) preview slowly, especially with Move
+on. Bake them before final renders. Cameras and lights can't be drivers or
+targets. Visible 2D centers ignore Glow, Blur, and other effect halos.
+Reactions made by older ProxRig versions show **Old reaction found.** and are
+left untouched.

@@ -14,6 +14,10 @@ this repository.
 - `ProxRig.jsx` is the installable ES3 ExtendScript source and ScriptUI panel.
 - `tests/proxrig_smoke.js` is the Node structural smoke test.
 - `tests/ProxRig-SelfTest.jsx` is the in-app After Effects self-test.
+- `tests/ProxRig-Bench.jsx` times script-side evaluation of a 100-target rig.
+  Run it after expression changes and compare against the numbers in
+  `PLAN.md`. Render-queue and `saveFrameToPng` timing do not work from a
+  script in AE 26.5.
 - `README.md` is the user documentation.
 - `PLAN.md` holds the current product contract (no history; Git has it).
 
@@ -33,6 +37,7 @@ someone's work):
 
 ```bash
 node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots <dir> tests/ProxRig-SelfTest.jsx
+node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs tests/ProxRig-Bench.jsx
 ```
 
 It drives the real panel through `buildPanel(win, host)` and saves narrow and

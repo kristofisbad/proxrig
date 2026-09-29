@@ -13,7 +13,7 @@
 (function proxRigSelfTest() {
     var TEST_NAME = "ProxRig Self-Test";
     var FIXTURE_PREFIX = "__ProxRig_SelfTest_";
-    var EXPECTED_TESTS = 57;
+    var EXPECTED_TESTS = 63;
     var selftest = $.global.AE_SELFTEST;
     var unattended = !!(selftest && selftest.unattended);
     var sessionId = "prst_" + new Date().getTime();
@@ -357,7 +357,8 @@
                 [addLayer(comp, "Target", [100, 200], false)],
                 ["position", "scale", "rotation", "opacity"]);
             var effects = rig.controller.property("ADBE Effect Parade");
-            var expected = ["Range", "Move", "Scale", "Rotate", "Opacity", "Driver 1", "Driver 2"];
+            var expected = ["Range", "Inner Range", "Delay", "Variation", "Combine",
+                "Move", "Scale", "Rotate", "Opacity", "Driver 1", "Driver 2"];
             assertTrue(effects.numProperties === expected.length, "Guide has extra or missing controls.");
             for (var i = 0; i < expected.length; i++) {
                 assertEqual(effects.property(i + 1).name, expected[i], "Guide control order is wrong at " + (i + 1));
@@ -735,10 +736,95 @@
             assertTrue(scale(target).expression === expression && rotation(target).expression === "",
                 "Refused Update changed reactions.");
             var effects = rig.controller.property("ADBE Effect Parade");
-            assertTrue(effects.numProperties === 3 && effects.property(1).name === "Range" &&
-                effects.property(2).name === "Scale" && effects.property(3).name === "Driver 1",
-                "Refused Update did not restore guide controls exactly.");
+            var expected = ["Range", "Inner Range", "Delay", "Variation", "Combine", "Scale", "Driver 1"];
+            assertTrue(effects.numProperties === expected.length, "Refused Update changed the guide control count.");
+            for (var e = 0; e < expected.length; e++) {
+                assertEqual(effects.property(e + 1).name, expected[e], "Refused Update did not restore control " + (e + 1));
+            }
             assertTrue(!api.rigStructureIsComplete(comp, rig.id), "Changed link was treated as complete.");
+        });
+
+        test("Update adds new targets, and refuses an invalid one atomically", function () {
+            var comp = makeFixture("Update_Add");
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var first = addLayer(comp, "First", [100, 200], false);
+            var second = addLayer(comp, "Second", [150, 200], false);
+            var locked = addLayer(comp, "Locked", [200, 200], false);
+            locked.locked = true;
+            var rig = api.createRig(comp, [driver], [first], ["scale"]);
+            var expression = scale(first).expression;
+            assertThrows(function () { api.updateRig(comp, rig.id, [driver], ["scale"], [second, locked]); },
+                "A locked addition was accepted.");
+            assertTrue(scale(second).expression === "" && effectCount(second) === 0 && scale(first).expression === expression,
+                "The refused Update changed layers.");
+            locked.locked = false;
+            var result = api.updateRig(comp, rig.id, [driver], ["scale"], [second]);
+            assertTrue(result.added === 1 && result.count === 2, "Update did not report the added target.");
+            assertTrue(api.layerRigId(second) === rig.id && scale(second).expression !== "", "The added target is not live.");
+            assertTrue(api.rigStructureIsComplete(comp, rig.id), "The grown reaction is not complete.");
+        });
+
+        test("Remove with selected targets keeps the rest of the reaction", function () {
+            var comp = makeFixture("Remove_Partial");
+            var first = addLayer(comp, "First", [100, 200], false);
+            var second = addLayer(comp, "Second", [150, 200], false);
+            var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [first, second], ["scale"]);
+            var result = api.removeRig(comp, rig.id, [first]);
+            assertTrue(result.partial && result.layers === 1, "Partial Remove counts are wrong.");
+            assertTrue(scale(first).expression === "" && effectCount(first) === 0 && api.layerRigId(first) === "",
+                "The removed target kept the reaction.");
+            assertTrue(scale(second).expression !== "" && guideCount(comp) === 1, "Partial Remove touched the rest.");
+            assertTrue(api.rigStructureIsComplete(comp, rig.id), "The remaining reaction is not complete.");
+            result = api.removeRig(comp, rig.id, [second]);
+            assertTrue(!result.partial && guideCount(comp) === 0, "Removing the last target left the guide.");
+        });
+
+        test("Options: Inner Range, Combine, Variation, and Delay", function () {
+            var comp = makeFixture("Options");
+            var left = addLayer(comp, "Left", [0, 200], false);
+            var right = addLayer(comp, "Right", [400, 200], false);
+            var target = addLayer(comp, "Target", [200, 200], false);
+            var rig = api.createRig(comp, [left, right], [target], ["scale"]);
+            effect(rig.controller, "Range").property(1).setValue(400);
+            assertNear(evaluated(scale(target), 0), [122.5, 122.5], 0.05, "Default falloff is wrong.");
+            effect(rig.controller, "Inner Range").property(1).setValue(250);
+            assertNear(evaluated(scale(target), 0), [130, 130], 0.05, "Inner Range did not give full strength.");
+            effect(rig.controller, "Inner Range").property(1).setValue(0);
+            effect(rig.controller, "Combine").property(1).setValue(1);
+            assertNear(evaluated(scale(target), 0), [130, 130], 0.05, "Combine did not add both drivers.");
+            effect(rig.controller, "Combine").property(1).setValue(0);
+            var seed = parseFloat(api.parseRigLine(target.comment).seed);
+            assertTrue(seed >= -1 && seed <= 1, "The stored seed is out of range.");
+            effect(rig.controller, "Variation").property(1).setValue(50);
+            var varied = 100 + 22.5 * (1 + 0.5 * seed);
+            assertNear(evaluated(scale(target), 0), [varied, varied], 0.05, "Variation did not follow the seed.");
+            effect(rig.controller, "Variation").property(1).setValue(0);
+            assertNear(parseFloat(api.parseRigLine(target.comment).lag), 200, 0.5, "Lag was not measured to the nearest driver.");
+            // Only the moving driver in range, so Delay decides the result.
+            position(left).setValue([-1000, 200]);
+            position(right).setValueAtTime(0, [400, 200]);
+            position(right).setValueAtTime(2, [600, 200]);
+            var lagSeconds = 0.8 * 200 / 400;
+            var early = evaluated(scale(target), 1 - lagSeconds);
+            var now = evaluated(scale(target), 1);
+            assertTrue(Math.abs(now[0] - early[0]) > 1, "The Delay fixture does not move enough to test Delay.");
+            effect(rig.controller, "Delay").property(1).setValue(0.8);
+            assertNear(evaluated(scale(target), 1), early, 0.05, "Delay did not read the earlier driver position.");
+        });
+
+        test("Rigs without option controls stay complete, and Update adds them", function () {
+            var comp = makeFixture("Options_Missing");
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var rig = api.createRig(comp, [driver], [target], ["scale"]);
+            var names = ["Inner Range", "Delay", "Variation", "Combine"];
+            for (var n = 0; n < names.length; n++) effect(rig.controller, names[n]).remove();
+            assertTrue(api.rigStructureIsComplete(comp, rig.id), "A rig without options was treated as damaged.");
+            assertNear(evaluated(scale(target), 0), [130, 130], 0.05, "Missing options changed the reaction.");
+            api.updateRig(comp, rig.id, [driver], ["scale"]);
+            for (n = 0; n < names.length; n++) {
+                assertTrue(effect(rig.controller, names[n]) !== null, "Update did not add " + names[n] + ".");
+            }
         });
 
         // ========== Core: forced mid-operation failures ==========
@@ -1118,6 +1204,42 @@
             assertStatus(ui, "A driver is missing.");
             assertTrue(!ui.applyButton.enabled && ui.bakeButton.enabled && ui.removeButton.enabled,
                 "Deleted-driver actions are wrong.");
+        });
+
+        test("Panel: Update adds selected new targets", function () {
+            var comp = makeFixture("Panel_Add");
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var first = addLayer(comp, "First", [100, 200], false);
+            var second = addLayer(comp, "Second", [150, 200], false);
+            api.createRig(comp, [driver], [first], ["scale"]);
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [first, second, driver]);
+            assertStatus(ui, "Update adds 1 target.");
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Reaction updated.");
+            assertTrue(scale(second).expression !== "" && api.layerRigId(second) === api.layerRigId(first),
+                "Update did not add the selected layer.");
+            assertTrue(api.layerRigId(driver) === "", "Update added the rig's own driver.");
+            assertNoAlerts();
+        });
+
+        test("Panel: Remove takes out only the selected targets", function () {
+            var comp = makeFixture("Panel_Remove_Partial");
+            var first = addLayer(comp, "First", [100, 200], false);
+            var second = addLayer(comp, "Second", [150, 200], false);
+            api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [first, second], ["scale"]);
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [first]);
+            click(ui, ui.removeButton);
+            assertStatus(ui, "1 target removed.");
+            assertTrue(scale(first).expression === "" && scale(second).expression !== "", "Remove took the wrong targets.");
+            reselect(ui, comp, [guideOf(comp, second)]);
+            click(ui, ui.removeButton);
+            assertStatus(ui, "Reaction removed.");
+            assertTrue(scale(second).expression === "" && guideCount(comp) === 0, "Removing via the guide left the reaction.");
+            assertNoAlerts();
         });
 
         test("Panel: mixed and old selections disable actions", function () {
