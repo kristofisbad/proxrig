@@ -1657,6 +1657,8 @@
         var storedCompId = "";
         var contextSignature = "";
 
+        var labelAtMousedown = null;
+
         function setStatus(message, details) {
             status.text = message;
             status.helpTip = details || message;
@@ -1677,11 +1679,12 @@
             return names.join(", ");
         }
 
-        function setSecondaryState(visible, bakeEnabled, removeEnabled) {
+        // Buttons are never disabled: a click on a disabled ScriptUI button
+        // fires no mousedown, so a stale refresh would swallow the user's
+        // first click. Every handler revalidates and reports refusals.
+        function setSecondaryState(visible) {
             var changed = secondaryRow.visible !== visible;
             secondaryRow.visible = visible;
-            bakeButton.enabled = bakeEnabled;
-            removeButton.enabled = removeEnabled;
             if (changed) {
                 win.layout.layout(true);
                 win.layout.resize();
@@ -1775,13 +1778,12 @@
         function showRig(comp, instanceId, layers) {
             applyButton.text = "Update";
             if (!rigStructureIsComplete(comp, instanceId)) {
-                applyButton.enabled = false;
-                setSecondaryState(true, false, true);
+                setSecondaryState(true);
                 setStatus("Damaged reaction selected.",
                     "This reaction is incomplete or ambiguous. Remove detaches it safely; Update and Bake are off.");
                 return;
             }
-            setSecondaryState(true, true, true);
+            setSecondaryState(true);
             var controller = findController(comp, instanceId);
             syncChecksFromRig(controller);
             var rigDrivers = controllerDrivers(controller, comp);
@@ -1790,7 +1792,6 @@
             var details = "Targets: " + layerNames(members) + ". Drivers: " +
                 (rigDrivers.length > 0 ? layerNames(rigDrivers) : "none linked") + ".";
             if (!driversPending && rigDrivers.length !== driverCount) {
-                applyButton.enabled = false;
                 setStatus("A driver is missing.", details + " Re-point the Driver control, or set drivers and Update.");
                 return;
             }
@@ -1805,19 +1806,15 @@
                 changes.push("adds " + countText(additions.length, "target"));
                 details += " Update adds " + layerNames(additions) + ".";
             }
-            applyButton.enabled = drivers.length > 0 && (!driversPending || drivers.length === storedDrivers.length);
             setStatus(changes.length > 0 ? "Update " + changes.join(", ") + "." :
                 countText(driverCount, "driver") + " \u00b7 " + countText(members.length, "target") + ".", details);
         }
 
         function showNew(comp) {
             applyButton.text = "Create";
-            setSecondaryState(false, false, false);
+            setSecondaryState(false);
             var drivers = validStoredDrivers(comp);
             var targets = selectedTargets(comp, drivers);
-            // Create stays enabled without targets so its click can refresh
-            // the selection before acting.
-            applyButton.enabled = drivers.length > 0;
             if (drivers.length === 0) {
                 setStatus("Select drivers.", "Select one or more layers, then click Set drivers.");
             } else if (targets.length === 0) {
@@ -1834,8 +1831,7 @@
             if (!comp) {
                 contextSignature = "none";
                 applyButton.text = "Create";
-                applyButton.enabled = false;
-                setSecondaryState(false, false, false);
+                setSecondaryState(false);
                 setStatus("Open a comp.", "Open a composition, then select one or more drivers.");
                 return;
             }
@@ -1854,13 +1850,11 @@
                 showRig(comp, context.id, layers);
             } else if (context.mode === "old") {
                 applyButton.text = "Create";
-                applyButton.enabled = false;
-                setSecondaryState(false, false, false);
+                setSecondaryState(false);
                 setStatus("Old reaction found.", "Reactions made by older ProxRig versions are left untouched.");
             } else if (context.mode === "mixed") {
                 applyButton.text = "Update";
-                applyButton.enabled = false;
-                setSecondaryState(false, false, false);
+                setSecondaryState(false);
                 setStatus("Mixed reactions selected.", "Select layers from one reaction only.");
             } else {
                 showNew(comp);
@@ -1907,7 +1901,16 @@
         };
 
         applyButton.onClick = function () {
+            var clickedLabel = labelAtMousedown;
+            labelAtMousedown = null;
             runAction(function (comp, context) {
+                // The mousedown refresh can relabel Create/Update under the
+                // cursor; never run the other action for that click.
+                var expected = context.mode === "rig" || context.mode === "mixed" ?
+                    "Update" : "Create";
+                if (clickedLabel && clickedLabel !== expected) {
+                    throw refuse("Selection changed. Click " + expected + " to continue.");
+                }
                 var ids = selectedPropertyIds();
                 var result;
                 if (context.mode === "rig") {
@@ -1973,6 +1976,7 @@
         // updates. Never poll or listen to mouseover/mousemove.
         try {
             win.addEventListener("mousedown", function () {
+                labelAtMousedown = applyButton.text;
                 try { refreshContext(false); } catch (error) {}
             }, true);
         } catch (listenerError) {}

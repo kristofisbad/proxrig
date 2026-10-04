@@ -1043,8 +1043,11 @@
             }
             var ui = newPanel();
             assertStatus(ui, "Open a comp.");
-            assertTrue(!ui.applyButton.enabled && !ui.secondaryRow.visible, "Actions are available without a comp.");
+            assertTrue(ui.applyButton.enabled && !ui.secondaryRow.visible,
+                "Create must stay clickable without a comp; a disabled button swallows the click.");
             click(ui, ui.setDriversButton);
+            assertStatus(ui, "Open a comp.");
+            click(ui, ui.applyButton);
             assertStatus(ui, "Open a comp.");
             assertNoAlerts();
         });
@@ -1057,7 +1060,10 @@
             select(comp, []);
             var ui = newPanel();
             assertStatus(ui, "Select drivers.");
-            assertTrue(!ui.applyButton.enabled && ui.applyButton.text === "Create", "Create is available without drivers.");
+            assertTrue(ui.applyButton.enabled && ui.applyButton.text === "Create",
+                "Create must stay clickable without drivers.");
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Set drivers first.");
             click(ui, ui.setDriversButton);
             assertStatus(ui, "Select one or more drivers.");
             reselect(ui, comp, [camera]);
@@ -1181,8 +1187,12 @@
             var ui = newPanel();
             reselect(ui, comp, [target]);
             assertStatus(ui, "Damaged reaction selected.");
-            assertTrue(!ui.applyButton.enabled && !ui.bakeButton.enabled && ui.removeButton.enabled,
-                "Damaged rig actions are wrong.");
+            assertTrue(ui.applyButton.enabled && ui.bakeButton.enabled && ui.removeButton.enabled,
+                "Damaged rig buttons must stay clickable.");
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Damaged reaction selected.");
+            click(ui, ui.bakeButton);
+            assertStatus(ui, "Select one complete reaction.");
             click(ui, ui.removeButton);
             assertStatus(ui, "Reaction removed.");
             assertTrue(scale(target).expression === "" && effectCount(target) === 0, "Remove left the damaged reaction.");
@@ -1202,8 +1212,10 @@
             var ui = newPanel();
             reselect(ui, comp, [target]);
             assertStatus(ui, "A driver is missing.");
-            assertTrue(!ui.applyButton.enabled && ui.bakeButton.enabled && ui.removeButton.enabled,
-                "Deleted-driver actions are wrong.");
+            assertTrue(ui.applyButton.enabled && ui.bakeButton.enabled && ui.removeButton.enabled,
+                "Deleted-driver buttons must stay clickable.");
+            click(ui, ui.applyButton);
+            assertStatus(ui, "A driver is missing.");
         });
 
         test("Panel: Update adds selected new targets", function () {
@@ -1254,10 +1266,14 @@
             var ui = newPanel();
             reselect(ui, comp, [first, second]);
             assertStatus(ui, "Mixed reactions selected.");
-            assertTrue(!ui.applyButton.enabled && !ui.secondaryRow.visible, "Mixed selection allows actions.");
+            assertTrue(ui.applyButton.enabled && !ui.secondaryRow.visible, "Mixed selection must keep Update clickable.");
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Mixed reactions selected.");
             reselect(ui, comp, [old]);
             assertStatus(ui, "Old reaction found.");
-            assertTrue(!ui.applyButton.enabled && !ui.secondaryRow.visible, "Old selection allows actions.");
+            assertTrue(ui.applyButton.enabled && !ui.secondaryRow.visible, "Old selection must keep Create clickable.");
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Old reaction found.");
         });
 
         test("Panel: Bake asks once, can be cancelled, then bakes", function () {

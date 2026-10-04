@@ -471,4 +471,14 @@ throwsRefusal(function () { api.createRig(fakeComp, [fakeLayer(otherComp, 1)], [
 throwsRefusal(function () { api.updateRig(fakeComp, "pr_missing", [driver], ["scale"]); }, "Update without a guide");
 assert(undo.begin === 0 && undo.end === 0, "a refused action opened an undo group");
 
+
+// A disabled ScriptUI button swallows the click before the mousedown refresh
+// can enable it, so panel buttons must never be disabled, and a relabeled
+// Create/Update must not run the other action.
+assert(!/(applyButton|bakeButton|removeButton|setDriversButton)\.enabled\s*=/.test(source),
+    "Panel buttons must never be disabled");
+assert(source.indexOf("labelAtMousedown = applyButton.text;") >= 0 &&
+    source.indexOf("clickedLabel !== expected") >= 0,
+    "A click on a relabeled Create/Update must not run the other action");
+
 console.log("ProxRig smoke tests passed: " + passed);
