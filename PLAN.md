@@ -2,8 +2,9 @@
 
 Current product contract. Git history holds how it got here.
 
-**Status:** implemented. Last host run: 2026-09-29, After Effects 26.5,
-63 of 63 self-test cases passed, narrow and wide panel screenshots checked.
+**Status:** implemented. Last host run: 2026-10-04, After Effects 26.5,
+63 of 63 self-test cases passed after the never-disabled buttons fix (narrow
+and wide panel screenshots last checked 2026-09-29).
 
 ## What it does
 
@@ -88,9 +89,15 @@ Rotate, Opacity) through one editable guide layer.
 2 drivers · 3 targets ready.
 ```
 
-Selecting one complete rig syncs the checkboxes and enables Update, Bake, and
-Remove. A damaged rig enables only Remove. Mixed or old selections disable
-mutation. Refresh is event-driven, with no polling. The four options live
+Selecting one complete rig syncs the checkboxes and shows Update, Bake, and
+Remove. Buttons are never disabled: a click on a disabled ScriptUI button
+fires no event, not even the `mousedown` refresh, so a button disabled on a
+stale selection swallowed the first click (measured in AE 26.5; see the
+shared skill's `ae-project-rules.md`). Instead each click revalidates: a
+damaged rig allows only Remove, mixed or old selections refuse mutation, and
+refusals appear in the status line. A click whose Create/Update label was
+changed by the refresh does nothing and asks for another click. Refresh is
+event-driven, with no polling. The four options live
 only on the guide, not in the panel.
 
 ## Status messages
