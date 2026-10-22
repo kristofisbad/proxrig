@@ -23,7 +23,7 @@ this repository.
 
 ## Checks
 
-Run after every behavior change:
+Run after every code change (seconds):
 
 ```bash
 node tests/proxrig_smoke.js
@@ -39,6 +39,10 @@ someone's work):
 node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots <dir> tests/ProxRig-SelfTest.jsx
 node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs tests/ProxRig-Bench.jsx
 ```
+
+Pass `--only <case ID or part of its name>` (repeatable) to run only the cases
+the change affects; run every case when shared host code changes or before
+installing. See "Choose the checks" in the skill.
 
 It drives the real panel through `buildPanel(win, host)` and saves narrow and
 wide panel screenshots to `<dir>`; look at them. Install the verified panel

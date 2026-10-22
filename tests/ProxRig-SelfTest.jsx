@@ -115,6 +115,8 @@
     function test(name, callback) {
         testsRun++;
         var id = "P" + twoDigits(testsRun);
+        var selftest = $.global.AE_SELFTEST;
+        if (selftest && selftest.wants && !selftest.wants(id, name)) return;
         currentFixture = null;
         currentFixtureName = "";
         dialogs.alerts = [];
