@@ -82,6 +82,6 @@ Large reactions (hundreds of targets) preview slowly, especially with Move
 on. Bake them before final renders. Cameras and lights can't be drivers or
 targets. Visible 2D centers ignore Glow, Blur, and other effect halos.
 Reactions made by older ProxRig versions show **Old reaction found.** and are
-left untouched. ProxRig can share layers with AutoCarousel once AutoCarousel's
-matching update ships; until then a carousel's cards refuse a reaction on the
-same property.
+left untouched. ProxRig reactions and AutoCarousel 11 carousels can drive the same card
+properties: the carousel lays the cards out and the reaction acts on top.
+Bake the carousel before baking a reaction on its cards.

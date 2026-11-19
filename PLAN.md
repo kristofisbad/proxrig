@@ -211,7 +211,7 @@ found.`, and are never changed.
   with `Set pose` at narrow and wide widths (screenshots).
 - Bench: still to add a run with Pose on two properties (open).
 
-## Sharing with AutoCarousel (planned, not built)
+## Sharing with AutoCarousel
 
 AutoCarousel v11 and ProxRig v10 can rig the same card layers, so a carousel
 lays the cards out and a ProxRig driver (a cursor, a null, any layer) makes
