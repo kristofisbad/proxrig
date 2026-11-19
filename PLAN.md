@@ -181,6 +181,10 @@ them react as they pass it. This contract is identical in both repositories'
 - **Overlaps on one card:** 3D AutoCarousel turns cards through Orientation
   and ProxRig Rotate writes Z Rotation, so those never stack. 2D Rotation,
   Position, Scale, and Opacity stack.
+- **Two panels, one linked hint.** The tools stay separate panels. When the
+  selected AutoCarousel rig has cards carrying a ProxRig block, the
+  AutoCarousel panel shows one line, `Linked: ProxRig reaction on N cards.`
+  The ProxRig panel adds nothing.
 - **Tests (both repos):** a shared fixture of stacked expressions (both
   apply orders, remove either, re-apply, Update of either side, foreign and
   older-version expressions refused) in each Node smoke test; the AE
