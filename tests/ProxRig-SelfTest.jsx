@@ -13,7 +13,7 @@
 (function proxRigSelfTest() {
     var TEST_NAME = "ProxRig Self-Test";
     var FIXTURE_PREFIX = "__ProxRig_SelfTest_";
-    var EXPECTED_TESTS = 63;
+    var EXPECTED_TESTS = 71;
     var selftest = $.global.AE_SELFTEST;
     var unattended = !!(selftest && selftest.unattended);
     var sessionId = "prst_" + new Date().getTime();
@@ -317,13 +317,13 @@
             assertTrue(effectCount(driver) === beforeEffects, "Update or Remove changed driver effects.");
         });
 
-        test("Create writes exact v9 ownership", function () {
+        test("Create writes exact v10 ownership", function () {
             var comp = makeFixture("Ownership");
             var target = addLayer(comp, "Target", [100, 200], false);
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
             assertTrue(api.layerRigId(rig.controller) === rig.id, "Guide id is missing.");
             assertTrue(api.layerRigId(target) === rig.id, "Target id is missing.");
-            assertTrue(scale(target).expression.indexOf("// ProxRig:v9:" + rig.id + ":scale\n") === 0,
+            assertTrue(scale(target).expression.indexOf("// RigStack:v1\nvar rigStackValue = value;\n// ProxRig:v10:" + rig.id + ":scale begin\n") === 0,
                 "Expression ownership header is not exact.");
             assertTrue(api.expressionIsOurs(scale(target)), "Current expression was not recognized.");
         });
@@ -632,14 +632,19 @@
             scale(target).expression = "// ProxRig:v8:old:scale\nvalue;";
             target.comment = "ProxRig:v8;id=old;role=target;";
             assertTrue(api.selectionContext(comp, [target]).mode === "old", "Old ProxRig was not detected.");
-            assertTrue(!api.expressionIsOurs(scale(target)), "Old expression was claimed as v9.");
+            assertTrue(!api.expressionIsOurs(scale(target)), "Old expression was claimed as v10.");
             assertThrows(function () {
                 api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale"]);
             }, "Create overwrote an old reaction.");
             assertTrue(scale(target).expression.indexOf("// ProxRig:v8:") === 0, "Old expression changed.");
+            var v9Target = addLayer(comp, "v9 Target", [200, 200], false);
+            scale(v9Target).expression = "// ProxRig:v9:old9:scale\nvalue;";
+            v9Target.comment = "ProxRig:v9;id=old9;role=target;";
+            assertTrue(api.selectionContext(comp, [v9Target]).mode === "old", "v9 ProxRig was not detected as old.");
+            assertTrue(!api.expressionIsOurs(scale(v9Target)), "v9 expression was claimed as v10.");
         });
 
-        test("Mixed v9 reactions are refused by selection context", function () {
+        test("Mixed v10 reactions are refused by selection context", function () {
             var comp = makeFixture("Mixed");
             var firstTarget = addLayer(comp, "First", [100, 200], false);
             var secondTarget = addLayer(comp, "Second", [500, 200], false);
@@ -864,6 +869,19 @@
             assertTrue(effect(rig.controller, "Rotate") === null && effect(rig.controller, "Driver 2") === null,
                 "Failed Update left guide controls.");
             assertTrue(api.rigStructureIsComplete(comp, rig.id), "Failed Update damaged the rig.");
+
+            var poseA = addLayer(comp, "PoseA", [500, 200], false);
+            var poseB = addLayer(comp, "PoseB", [500, 200], false);
+            scale(poseA).setValuesAtTimes([0, 1], [[100, 100], [140, 140]]);
+            scale(poseB).setValuesAtTimes([0, 1], [[100, 100], [180, 180]]);
+            var poseTarget = addLayer(comp, "PoseTarget", [100, 200], false);
+            var poseRig = api.createRig(comp, [a], [poseTarget], ["pose"], poseA);
+            api.setFault("update");
+            assertThrows(function () { api.updateRig(comp, poseRig.id, [a], ["pose"], [], poseB); },
+                "Forced Pose Update failure did not throw.");
+            assertTrue(api.findEffect(poseRig.controller, "Pose", "ADBE Layer Control").property(1).value === poseA.index,
+                "Failed Update did not restore the Pose Layer Control.");
+            assertTrue(api.rigStructureIsComplete(comp, poseRig.id), "Failed Pose Update damaged the rig.");
         });
 
         test("Forced Bake failure restores the live reaction", function () {
@@ -880,7 +898,7 @@
 
         // ========== Core: Remove ==========
 
-        test("Remove deletes exact v9 resources only", function () {
+        test("Remove deletes exact v10 resources only", function () {
             var comp = makeFixture("Remove");
             var target = addLayer(comp, "Target", [100, 200], false);
             var rig = api.createRig(comp, [addLayer(comp, "Driver", [300, 200], false)], [target], ["scale", "opacity"]);
@@ -1331,7 +1349,7 @@
                 ui.win.layout.resize();
                 var inner = ui.win.size.width;
                 assertTrue(Math.abs(inner - widths[w][1]) <= 2, widths[w][0] + " width did not apply (" + inner + ").");
-                var controls = [ui.setDriversButton, ui.applyButton, ui.secondaryRow, ui.status];
+                var controls = [ui.setDriversButton, ui.setPoseButton, ui.applyButton, ui.secondaryRow, ui.status];
                 for (var c = 0; c < controls.length; c++) {
                     var bounds = controls[c].bounds;
                     assertTrue(bounds.left >= 0 && bounds.right <= inner, widths[w][0] + " layout clips a control.");
@@ -1342,6 +1360,193 @@
                     openWindows.pop();
                 }
             }
+        });
+
+        // ========== v10: Pose and RigStack ==========
+
+        test("Pose on Roundness, Tint amount, Scale and Time Remap of precomp targets", function () {
+            var comp = makeFixture("Pose_Kinds");
+            var precomp = app.project.items.addComp(FIXTURE_PREFIX + sessionId + "_Precomp", 100, 100, 1, 2, 24);
+            precomp.parentFolder = testFolder;
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var pose = addBox(comp, "Pose", [500, 200], [100, 100]);
+            var target = addBox(comp, "Target", [100, 200], [100, 100]);
+
+            var pRound = pose.property("ADBE Root Vectors Group").property(1).property("ADBE Vectors Group").property(1)
+                .property("ADBE Vector Rect Roundness");
+            pRound.setValuesAtTimes([0, 1], [0, 20]);
+            var tRound = target.property("ADBE Root Vectors Group").property(1).property("ADBE Vectors Group").property(1)
+                .property("ADBE Vector Rect Roundness");
+            tRound.setValue(5);
+
+            var pTint = pose.property("ADBE Effect Parade").addProperty("ADBE Tint");
+            pTint.property("ADBE Tint-0003").setValuesAtTimes([0, 1], [0, 50]);
+            var tTint = target.property("ADBE Effect Parade").addProperty("ADBE Tint");
+            tTint.property("ADBE Tint-0003").setValue(10);
+
+            scale(pose).setValuesAtTimes([0, 1], [[100, 100], [150, 200]]);
+            scale(target).setValue([80, 60]);
+
+            var posePre = comp.layers.add(precomp);
+            posePre.timeRemapEnabled = true;
+            // Enabling Time Remap adds a start and an end key: pose them 0 -> 1.5 s.
+            posePre.property("ADBE Time Remapping").setValueAtKey(1, 0);
+            posePre.property("ADBE Time Remapping").setValueAtKey(2, 1.5);
+
+            var targetPre = comp.layers.add(precomp);
+            position(targetPre).setValue([100, 200]);
+            targetPre.timeRemapEnabled = true;
+            var targetRemap = targetPre.property("ADBE Time Remapping");
+            // Enabling Time Remap adds two keys; hold the target at 0.2 s.
+            for (var rk = 1; rk <= targetRemap.numKeys; rk++) targetRemap.setValueAtKey(rk, 0.2);
+
+            var noRemapPre = comp.layers.add(precomp);
+            position(noRemapPre).setValue([100, 200]);
+            noRemapPre.timeRemapEnabled = false;
+
+            var rig = api.createRig(comp, [driver], [target], ["pose"], pose);
+            assertNear(tRound.value, 25, 0.1, "Pose Roundness did not evaluate at full strength");
+            // Adding the link effect invalidates earlier effect references.
+            tTint = target.property("ADBE Effect Parade").property("ADBE Tint");
+            assertNear(tTint.property("ADBE Tint-0003").value, 60, 0.1, "Pose Tint amount did not evaluate");
+            assertNear(scale(target).value[0], 120, 0.1, "Pose proportional Scale did not evaluate");
+            assertNear(scale(target).value[1], 120, 0.1, "Pose proportional Scale Y did not evaluate");
+            assertTrue(rig.controller !== null, "Pose rig guide was not created");
+
+            var remapRig = api.createRig(comp, [driver], [targetPre, noRemapPre], ["pose"], posePre);
+            assertNear(targetPre.property("ADBE Time Remapping").value, 1.7, 0.05, "Pose Time Remap did not evaluate");
+            assertTrue(remapRig.skipped.length > 0, "Layer without Time Remap did not report skipped");
+        });
+
+        test("Pose live re-point of Pose control", function () {
+            var comp = makeFixture("Pose_Repoint");
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var poseA = addLayer(comp, "Pose A", [500, 200], false);
+            var poseB = addLayer(comp, "Pose B", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            scale(poseA).setValuesAtTimes([0, 1], [[100, 100], [200, 200]]);
+            scale(poseB).setValuesAtTimes([0, 1], [[100, 100], [50, 50]]);
+            scale(target).setValue([100, 100]);
+            var rig = api.createRig(comp, [driver], [target], ["pose"], poseA);
+            assertNear(scale(target).value[0], 200, 0.1, "Initial pose did not evaluate");
+            api.findEffect(rig.controller, "Pose", "ADBE Layer Control").property(1).setValue(poseB.index);
+            assertNear(scale(target).value[0], 50, 0.1, "Re-pointed Pose control did not update live");
+        });
+
+        test("Update after keying a new pose property", function () {
+            var comp = makeFixture("Pose_Update");
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var pose = addLayer(comp, "Pose", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            scale(pose).setValuesAtTimes([0, 1], [[100, 100], [150, 150]]);
+            var rig = api.createRig(comp, [driver], [target], ["pose"], pose);
+            assertTrue(opacity(target).expression === "", "Opacity was wired before keying");
+            opacity(pose).setValuesAtTimes([0, 1], [100, 40]);
+            api.updateRig(comp, rig.id, [driver], ["pose"], [], pose);
+            assertTrue(api.expressionIsOurs(opacity(target)), "Update did not wire newly keyed pose property");
+            assertNear(opacity(target).value, 40, 0.1, "Newly wired Pose Opacity did not evaluate");
+        });
+
+        test("Bake and Remove of Pose", function () {
+            var comp = makeFixture("Pose_Bake_Remove");
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var pose = addLayer(comp, "Pose", [500, 200], false);
+            var targetA = addLayer(comp, "Target A", [100, 200], false);
+            var targetB = addLayer(comp, "Target B", [100, 200], false);
+            scale(pose).setValuesAtTimes([0, 1], [[100, 100], [160, 160]]);
+            var rigA = api.createRig(comp, [driver], [targetA], ["pose"], pose);
+            comp.workAreaStart = 0;
+            comp.workAreaDuration = 0.5;
+            bake(comp, rigA.id);
+            assertTrue(scale(targetA).expression === "", "Bake left Pose expression");
+            assertNear(scale(targetA).value[0], 160, 0.2, "Baked Pose value is wrong");
+
+            var rigB = api.createRig(comp, [driver], [targetB], ["pose"], pose);
+            api.removeRig(comp, rigB.id);
+            assertTrue(scale(targetB).expression === "", "Remove left Pose expression");
+            assertTrue(guideCount(comp) === 0, "Remove left Pose guide");
+        });
+
+        test("RigStack with synthetic AutoCarousel block", function () {
+            var comp = makeFixture("RigStack_AutoCarousel");
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var acBlock = "// AutoCarousel:v11:id=ac_test begin\nrigStackValue = (function (value) {\n" +
+                "return [value[0] + 50, value[1] + 50];\n})(rigStackValue);\n// AutoCarousel:v11 end";
+            scale(target).expression = api.rigStackWith("", acBlock);
+            var rig = api.createRig(comp, [driver], [target], ["scale"]);
+            var parsed = api.rigStackParse(scale(target).expression);
+            assertTrue(parsed !== null && parsed.blocks.length === 2, "AutoCarousel + ProxRig did not stack");
+            assertTrue(parsed.blocks[0].owner === "AutoCarousel" && parsed.blocks[1].owner === "ProxRig",
+                "Stack order is wrong");
+            assertThrows(function () { bake(comp, rig.id); }, "Bake did not refuse with AutoCarousel block");
+            api.removeRig(comp, rig.id);
+            var afterRemove = api.rigStackParse(scale(target).expression);
+            assertTrue(afterRemove !== null && afterRemove.blocks.length === 1 &&
+                afterRemove.blocks[0].owner === "AutoCarousel",
+                "Remove did not preserve the AutoCarousel block");
+        });
+
+        test("Panel: Set pose and Pose checkbox flow", function () {
+            var comp = makeFixture("Panel_Pose");
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var pose = addLayer(comp, "Pose", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            rotation(pose).setValuesAtTimes([0, 1], [0, 45]);
+            activate(comp);
+            var ui = newPanel();
+            reselect(ui, comp, [driver]);
+            click(ui, ui.setDriversButton);
+            reselect(ui, comp, [pose]);
+            click(ui, ui.setPoseButton);
+            assertTrue(ui.status.text.indexOf("Pose: Pose.") >= 0, "Status did not show set pose layer");
+            reselect(ui, comp, [target]);
+            setChecks(ui, []);
+            ui.poseCheck.value = true;
+            click(ui, ui.applyButton);
+            assertStatus(ui, "Reaction created.");
+            var guide = guideOf(comp, target);
+            assertTrue(api.findEffect(guide, "Pose", "ADBE Layer Control") !== null, "Pose control missing on guide");
+            assertTrue(api.expressionIsOurs(rotation(target)), "Pose did not wire Rotation");
+            reselect(ui, comp, [guide]);
+            ui.refresh(true);
+            assertTrue(ui.status.text.indexOf("Pose: Pose.") >= 0, "Selected Pose rig status did not show Pose layer: " + ui.status.text);
+            assertNoAlerts();
+        });
+
+        test("Pose layer cannot be a target in Create or Update", function () {
+            var comp = makeFixture("Pose_NotTarget");
+            var driver = addLayer(comp, "Driver", [300, 200], false);
+            var pose = addLayer(comp, "Pose", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            scale(pose).setValuesAtTimes([0, 1], [[100, 100], [150, 150]]);
+            assertThrows(function () { api.createRig(comp, [driver], [pose], ["pose"], pose); },
+                "Create allowed pose layer as target");
+            var rig = api.createRig(comp, [driver], [target], ["pose"], pose);
+            assertThrows(function () { api.updateRig(comp, rig.id, [driver], ["pose"], [pose], pose); },
+                "Update allowed pose layer as target");
+        });
+
+        test("Pose on Position evaluates without self-reference", function () {
+            var comp = makeFixture("Pose_Position");
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var pose = addLayer(comp, "Pose", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            position(pose).setValuesAtTimes([0, 1], [[0, 0], [50, 0]]);
+            api.createRig(comp, [driver], [target], ["pose"], pose);
+            assertTrue(position(target).expressionError === "", "Pose on combined Position threw expression error");
+            assertNear(position(target).value, [150, 200], 0.1, "Pose on combined Position did not evaluate");
+
+            var poseSep = addLayer(comp, "PoseSep", [500, 200], false);
+            var targetSep = addLayer(comp, "TargetSep", [100, 200], false);
+            position(poseSep).dimensionsSeparated = true;
+            position(targetSep).dimensionsSeparated = true;
+            var px = transform(poseSep, "ADBE Position_0");
+            var tx = transform(targetSep, "ADBE Position_0");
+            px.setValuesAtTimes([0, 1], [0, 40]);
+            api.createRig(comp, [driver], [targetSep], ["pose"], poseSep);
+            assertTrue(tx.expressionError === "", "Pose on separated Position threw expression error");
+            assertNear(tx.value, 140, 0.1, "Pose on separated Position did not evaluate");
         });
 
         if (testsRun !== EXPECTED_TESTS) {

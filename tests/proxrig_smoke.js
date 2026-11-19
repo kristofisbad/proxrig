@@ -88,7 +88,7 @@ function extractPanel() {
 var literals = source.match(/"(?:[^"\\\n]|\\.)*"/g) || [];
 for (var l = 0; l < literals.length; l++) {
     var literal = literals[l];
-    if (/^"(\/\/ )?ProxRig:v/.test(literal)) continue;
+    if (/^"(\/\/ )?(ProxRig|RigStack|AutoCarousel):v/.test(literal)) continue;
     assert(!/\bv\d+\b/i.test(literal), "visible version number in " + literal);
 }
 assert(!/\bv\d+\b/.test(readme), "README shows a version number");
@@ -121,17 +121,24 @@ var parsed = api.parseRigLine("User note\n" + line);
 assert(parsed.id === "pr_1" && parsed.role === "target", "metadata identity did not round-trip");
 assert(parsed.link === "ProxRig 2", "metadata link did not round-trip");
 assert(parsed.props === "position,scale", "metadata properties did not round-trip");
-assert(api.parseRigLine("MyProxRig:v9;id=x;role=target;") === null, "metadata matched without a line boundary");
+assert(api.parseRigLine("MyProxRig:v10;id=x;role=target;") === null, "metadata matched without a line boundary");
 var commentLayer = { comment: "User note" };
 api.writeRigData(commentLayer, { id: "pr_2", role: "controller", props: ["scale"] });
 assert(commentLayer.comment === "User note\n" + api.buildRigLine({ id: "pr_2", role: "controller", props: ["scale"] }),
     "metadata was not appended below the user comment");
 api.clearRigData(commentLayer);
 assert(commentLayer.comment === "User note", "metadata cleanup changed the user comment");
-assert(api.expressionOwnedBy("// ProxRig:v9:pr_1:scale\nvalue", "pr_1", "scale"), "exact owner was not detected");
-assert(!api.expressionOwnedBy("// ProxRig:v9:pr_1:scale\nvalue", "pr_1", "opacity"), "owner ignored the kind");
-assert(!api.expressionOwnedBy("// ProxRig:v9:pr_12:scale\nvalue", "pr_1", "scale"), "owner matched an id prefix");
+function wrapPrBlock(id, kind, body) {
+    return "// RigStack:v1\nvar rigStackValue = value;\n// ProxRig:v10:" + id + ":" + kind +
+        " begin\nrigStackValue = (function (value) {\n" + body + "\n})(rigStackValue);\n// ProxRig:v10 end\nrigStackValue;";
+}
+assert(api.expressionOwnedBy(wrapPrBlock("pr_1", "scale", "return value;"), "pr_1", "scale"), "exact owner was not detected");
+assert(api.expressionOwnedBy(wrapPrBlock("pr_1", "pose:0", "return value;"), "pr_1", "pose:0"), "pose owner was not detected");
+assert(!api.expressionOwnedBy(wrapPrBlock("pr_1", "scale", "return value;"), "pr_1", "opacity"), "owner ignored the kind");
+assert(!api.expressionOwnedBy(wrapPrBlock("pr_12", "scale", "return value;"), "pr_1", "scale"), "owner matched an id prefix");
+assert(!api.expressionOwnedBy("// ProxRig:v9:pr_1:scale\nvalue", "pr_1", "scale"), "a v9 expression was claimed");
 assert(!api.expressionOwnedBy("// ProxRig:v8:pr_1:scale\nvalue", "pr_1", "scale"), "an old expression was claimed");
+assert(!api.expressionIsOurs({ expression: "// ProxRig:v9:pr_1:scale\nvalue" }), "a v9 expression was claimed as ours");
 assert(!api.expressionIsOurs({ expression: "// ProximityField:v6\nvalue" }), "a ProximityField expression was claimed");
 
 // ---------- Reaction math ----------
@@ -191,11 +198,19 @@ function build(id, kind, options) {
 }
 
 function evaluate(expression, options) {
+    var transformFn = function (name) {
+        if (name === "ADBE Position_0") return { value: options.position[0] };
+        if (name === "ADBE Position_1") return { value: options.position[1] };
+        if (name === "ADBE Position_2") return { value: options.position[2] || 0 };
+        return null;
+    };
+    transformFn.position = { value: options.position };
     var layer = {
         index: 1,
         hasParent: false,
         parent: null,
-        transform: { position: { value: options.position } },
+        threeDLayer: !!options.threeDLayer,
+        transform: transformFn,
         anchorPoint: options.anchorPoint || [0, 0],
         effect: function (name) {
             if (name !== "ProxRig") throw new Error("wrong link");
@@ -221,7 +236,11 @@ var controller = makeController([driverA], { Move: 50 });
 var staticController = makeController([driverA]);
 var positionExpression = build("pr_test", "position");
 new vm.Script(positionExpression);
-assert(positionExpression.indexOf("// ProxRig:v9:pr_test:position\n") === 0, "expression tag is not exact");
+assert(positionExpression.indexOf("// RigStack:v1\nvar rigStackValue = value;\n// ProxRig:v10:pr_test:position begin\n") === 0,
+    "expression tag is not exact RigStack v10");
+assert(positionExpression.indexOf("keyValue(") === -1 &&
+    build("pr_test", "scale").indexOf("keyValue(") === -1,
+    "generated expression must not use keyValue(");
 close(evaluate(positionExpression, { value: [0, 0], position: [0, 0], controller: controller }),
     [37.5, 0], 0.001, "Move response is wrong");
 close(evaluate(build("pr_test", "scale"), { value: [100, 100], position: [0, 0], controller: staticController }),
@@ -475,10 +494,381 @@ assert(undo.begin === 0 && undo.end === 0, "a refused action opened an undo grou
 // A disabled ScriptUI button swallows the click before the mousedown refresh
 // can enable it, so panel buttons must never be disabled, and a relabeled
 // Create/Update must not run the other action.
-assert(!/(applyButton|bakeButton|removeButton|setDriversButton)\.enabled\s*=/.test(source),
+assert(!/(applyButton|bakeButton|removeButton|setDriversButton|setPoseButton)\.enabled\s*=/.test(source),
     "Panel buttons must never be disabled");
 assert(source.indexOf("labelAtMousedown = applyButton.text;") >= 0 &&
     source.indexOf("clickedLabel !== expected") >= 0,
     "A click on a relabeled Create/Update must not run the other action");
+
+// ---------- RigStack v1 (shared contract) ----------
+
+var acBlock = "// AutoCarousel:v11:id=ac_1 begin\nrigStackValue = (function (value) {\nreturn [value[0] + 100, value[1]];\n})(rigStackValue);\n// AutoCarousel:v11 end";
+var prBlock = "// ProxRig:v10:pr_1:scale begin\nrigStackValue = (function (value) {\nreturn [value[0] * 2, value[1] * 2];\n})(rigStackValue);\n// ProxRig:v10 end";
+
+var stackAcFirst = api.rigStackWith(api.rigStackWith("", acBlock), prBlock);
+var stackPrFirst = api.rigStackWith(api.rigStackWith("", prBlock), acBlock);
+assert(stackAcFirst === stackPrFirst, "RigStack order depended on apply order");
+assert(stackAcFirst.indexOf("// AutoCarousel:v11:id=ac_1 begin") < stackAcFirst.indexOf("// ProxRig:v10:pr_1:scale begin"),
+    "AutoCarousel block must come before ProxRig block");
+var parsedStack = api.rigStackParse(stackAcFirst);
+assert(parsedStack && parsedStack.blocks.length === 2, "RigStack did not parse both blocks");
+assert(parsedStack.blocks[0].owner === "AutoCarousel" && parsedStack.blocks[1].owner === "ProxRig",
+    "RigStack block owners are wrong");
+var onlyPr = api.rigStackWithout(stackAcFirst, "AutoCarousel");
+assert(api.rigStackParse(onlyPr).blocks.length === 1 && api.rigStackParse(onlyPr).blocks[0].owner === "ProxRig",
+    "Removing AutoCarousel did not leave ProxRig");
+var onlyAc = api.rigStackWithout(stackAcFirst, "ProxRig");
+assert(api.rigStackParse(onlyAc).blocks.length === 1 && api.rigStackParse(onlyAc).blocks[0].owner === "AutoCarousel",
+    "Removing ProxRig did not leave AutoCarousel");
+assert(api.rigStackWithout(onlyAc, "AutoCarousel") === "", "Removing the last block did not clear the expression");
+assert(api.rigStackParse("value * 2;") === null, "Foreign expression was parsed as RigStack");
+assert(api.rigStackParse("// ProxRig:v9:pr_1:scale\nvalue;") === null, "v9 expression was parsed as RigStack");
+assert(api.rigStackParse("// RigStack:v1\nvar rigStackValue = value;\n// AutoCarousel:v10:id=x begin\n// AutoCarousel:v10 end\nrigStackValue;") === null,
+    "Older AutoCarousel v10 block was parsed as RigStack");
+assert(api.rigStackWith("value * 2;", prBlock) === null, "rigStackWith overwrote a foreign expression");
+var stackedScaleExpr = api.buildExpression({
+    instanceId: "pr_stack",
+    kind: "scale",
+    linkName: "ProxRig",
+    amountName: "Scale",
+    hasMove: false,
+    driverCount: 1,
+    dimensions: 2,
+    offset: [0, 0, 0],
+    lag: 0,
+    seed: 0,
+    existingExpression: api.rigStackWith("", "// AutoCarousel:v11:id=ac_1 begin\nrigStackValue = (function (value) {\nreturn [value[0] + 100, value[1] + 100];\n})(rigStackValue);\n// AutoCarousel:v11 end")
+});
+assert(api.rigStackParse(stackedScaleExpr).blocks.length === 2, "buildExpression did not preserve AutoCarousel block");
+close(evaluate(stackedScaleExpr, { value: [100, 100], position: [0, 0], controller: staticController }),
+    [245, 245], 0.001, "Stacked AutoCarousel + ProxRig Scale math is wrong");
+
+// ---------- Pose math, matching, Time Remap, and conflicts ----------
+
+function makeKeyedProp(restVal, fullVal) {
+    return {
+        numKeys: 2,
+        key: function (k) { return { value: k === 1 ? restVal : fullVal }; }
+    };
+}
+function buildPoseExprForTest(parts, options) {
+    options = options || {};
+    var expr = api.buildPoseExpression({
+        instanceId: "pr_pose",
+        kind: "pose:0",
+        linkName: "ProxRig",
+        hasMove: !!options.hasMove,
+        isPosition: !!options.isPosition,
+        separatedAxis: options.separatedAxis !== undefined ? options.separatedAxis : -1,
+        driverCount: options.drivers ? options.drivers.length : 1,
+        offset: [0, 0, 0],
+        lag: options.lag || 0,
+        seed: options.seed || 0,
+        parts: parts,
+        existingExpression: options.existingExpression || ""
+    });
+    assert(expr.indexOf("keyValue(") === -1, "Pose expression must not use keyValue(");
+    return expr;
+}
+function evaluatePose(parts, poseProps, options) {
+    options = options || {};
+    // Support callable layer("ADBE Transform Group")("ADBE Scale") syntax in AE expressions.
+    var poseFn = function (name) { return poseProps[name]; };
+    poseFn.index = 50;
+    poseFn.effect = function (name) { return poseProps[name]; };
+    var ctrl = makeController(options.drivers || [driverA], options.controls);
+    var origEffect = ctrl.effect;
+    ctrl.effect = function (name) {
+        if (name === "Pose") return scalarProperty(poseFn);
+        return origEffect(name);
+    };
+    var expr = buildPoseExprForTest(parts, options);
+    new vm.Script(expr);
+    return evaluate(expr, {
+        value: options.value,
+        position: options.position || [0, 0],
+        controller: ctrl,
+        time: options.time || 0,
+        threeDLayer: !!options.threeDLayer
+    });
+}
+function makeGroup(children) {
+    var fn = function (name) { return children[name]; };
+    return fn;
+}
+// Additive (slider / Time Remap)
+close(evaluatePose(
+    [{ accessor: '("ADBE Time Remapping")', kind: 0, src: -1, dst: -1 }],
+    { "ADBE Time Remapping": makeKeyedProp(0, 4) },
+    { value: 1 }
+), 4, 0.001, "Pose additive / Time Remap math is wrong");
+// Proportional (Scale) + zero rest fallback
+close(evaluatePose(
+    [{ accessor: '("ADBE Transform Group")("ADBE Scale")', kind: 1, src: -1, dst: -1 }],
+    { "ADBE Transform Group": makeGroup({ "ADBE Scale": makeKeyedProp([100, 100], [200, 150]) }) },
+    { value: [50, 80] }
+), [87.5, 110], 0.001, "Pose proportional math is wrong");
+close(evaluatePose(
+    [{ accessor: '("ADBE Transform Group")("ADBE Scale")', kind: 1, src: -1, dst: -1 }],
+    { "ADBE Transform Group": makeGroup({ "ADBE Scale": makeKeyedProp([0, 100], [40, 200]) }) },
+    { value: [10, 50] }
+), [40, 87.5], 0.001, "Pose proportional zero-rest fallback is wrong");
+// Color
+close(evaluatePose(
+    [{ accessor: '("ADBE Effect Parade")("Tint")("ADBE Tint-0001")', kind: 3, src: -1, dst: -1 }],
+    { "ADBE Effect Parade": makeGroup({ Tint: makeGroup({ "ADBE Tint-0001": makeKeyedProp([0, 0, 0, 1], [1, 0, 0.4, 1]) }) }) },
+    { value: [0.2, 0.4, 0, 1] }
+), [0.8, 0.1, 0.3, 1], 0.001, "Pose color math is wrong");
+// Exact (dropdown / hold): strength at [100,0] with Range=200 is 0.75 (>= 0.5), at [150,0] is 0.4375 (< 0.5)
+assert(evaluatePose(
+    [{ accessor: '("ADBE Effect Parade")("Menu")("ADBE Dropdown-0001")', kind: 2, src: -1, dst: -1 }],
+    { "ADBE Effect Parade": makeGroup({ Menu: makeGroup({ "ADBE Dropdown-0001": makeKeyedProp(1, 3) }) }) },
+    { value: 2, position: [0, 0] }
+) === 3, "Pose exact math >= 0.5 did not pick full");
+assert(evaluatePose(
+    [{ accessor: '("ADBE Effect Parade")("Menu")("ADBE Dropdown-0001")', kind: 2, src: -1, dst: -1 }],
+    { "ADBE Effect Parade": makeGroup({ Menu: makeGroup({ "ADBE Dropdown-0001": makeKeyedProp(1, 3) }) }) },
+    { value: 2, position: [-150, 0] }
+) === 2, "Pose exact math < 0.5 did not keep own");
+
+// Stubbed property-tree matching (path, index fallback, separated Position, 3D->2D, Time Remap)
+host.PropertyType = { PROPERTY: 1, INDEXED_GROUP: 2, NAMED_GROUP: 3 };
+host.PropertyValueType = { OneD: 1, TwoD: 2, ThreeD: 3, TwoD_SPATIAL: 4, ThreeD_SPATIAL: 5, COLOR: 6, NO_VALUE: 7 };
+host.KeyframeInterpolationType = { LINEAR: 1, BEZIER: 2, HOLD: 3 };
+function stubLeaf(matchName, name, valueType, keys, extra) {
+    var p = {
+        propertyType: host.PropertyType.PROPERTY,
+        matchName: matchName,
+        name: name,
+        propertyValueType: valueType,
+        numKeys: keys || 0,
+        canSetExpression: true,
+        expression: "",
+        keyInInterpolationType: function () { return host.KeyframeInterpolationType.LINEAR; },
+        keyOutInterpolationType: function () { return host.KeyframeInterpolationType.LINEAR; }
+    };
+    for (var k in extra) p[k] = extra[k];
+    return p;
+}
+function stubGroup(matchName, name, indexed, children) {
+    var g = {
+        propertyType: indexed ? host.PropertyType.INDEXED_GROUP : host.PropertyType.NAMED_GROUP,
+        matchName: matchName,
+        name: name,
+        numProperties: children.length,
+        property: function (key) {
+            if (typeof key === "number") return children[key - 1] || null;
+            for (var i = 0; i < children.length; i++) {
+                if (children[i].matchName === key || children[i].name === key) return children[i];
+            }
+            return null;
+        }
+    };
+    for (var i = 0; i < children.length; i++) children[i].propertyIndex = i + 1;
+    return g;
+}
+function stubLayer(name, threeD, groups, extra) {
+    var l = stubGroup("Layer", name, false, groups);
+    l.threeDLayer = threeD;
+    l.containingComp = fakeComp;
+    for (var k in extra) l[k] = extra[k];
+    return l;
+}
+var poseStub = stubLayer("Pose", true, [
+    stubGroup("ADBE Transform Group", "Transform", false, [
+        stubLeaf("ADBE Position", "Position", host.PropertyValueType.ThreeD_SPATIAL, 2, { dimensionsSeparated: true, isSeparationLeader: true }),
+        stubLeaf("ADBE Position_0", "X Position", host.PropertyValueType.OneD, 2, { isSeparationFollower: true, separationLeader: { dimensionsSeparated: true } }),
+        stubLeaf("ADBE Position_2", "Z Position", host.PropertyValueType.OneD, 2, { isSeparationFollower: true, separationLeader: { dimensionsSeparated: true } })
+    ]),
+    stubGroup("ADBE Effect Parade", "Effects", true, [
+        stubGroup("ADBE Slider Control", "Renamed", false, [stubLeaf("ADBE Slider Control-0001", "Slider", host.PropertyValueType.OneD, 2)])
+    ]),
+    stubLeaf("ADBE Time Remapping", "Time Remap", host.PropertyValueType.OneD, 2),
+    stubLeaf("ADBE Marker", "Marker", host.PropertyValueType.NO_VALUE, 2)
+]);
+var poseScanResult = api.scanPoseLayer(poseStub);
+assert(poseScanResult.sources.length === 4, "scanPoseLayer wired wrong property count: " + poseScanResult.sources.length);
+assert(poseScanResult.sources[3].matchName === "ADBE Time Remapping" && poseScanResult.sources[3].kind === 0,
+    "Time Remap was not wired as additive");
+var target2DStub = stubLayer("Target2D", false, [
+    stubGroup("ADBE Transform Group", "Transform", false, [
+        stubLeaf("ADBE Position", "Position", host.PropertyValueType.TwoD_SPATIAL, 0, { dimensionsSeparated: false })
+    ]),
+    stubGroup("ADBE Effect Parade", "Effects", true, [
+        stubGroup("ADBE Slider Control", "OtherName", false, [stubLeaf("ADBE Slider Control-0001", "Slider", host.PropertyValueType.OneD, 0)])
+    ]),
+    stubLeaf("ADBE Time Remapping", "Time Remap", host.PropertyValueType.OneD, 0)
+], { timeRemapEnabled: false });
+var matched2D = api.matchFollower(target2DStub, poseScanResult.sources, "pr_1");
+assert(matched2D.targets.length === 2, "matchFollower did not match separated X and ordinal-fallback Slider");
+assert(matched2D.targets[0].parts[0].dst === 0, "Separated X did not map to dst 0 on combined 2D Position");
+assert(matched2D.skipped.length === 1 && matched2D.skipped[0].indexOf("Time Remap") >= 0,
+    "Disabled Time Remap on target was not skipped");
+
+// Pose conflict refusals
+assert(throwsRefusal(function () { api.validatePoseLayer(fakeComp, null, ["pose"]); }, "Missing pose layer") ===
+    "Set a pose layer.", "wrong refusal without pose layer");
+var emptyPose = stubLayer("EmptyPose", false, []);
+assert(throwsRefusal(function () { api.validatePoseLayer(fakeComp, emptyPose, ["pose"]); }, "Empty pose layer") ===
+    "The pose layer has no keyed properties.", "wrong refusal for empty pose layer");
+var conflictPose = stubLayer("ConflictPose", false, [
+    stubGroup("ADBE Transform Group", "Transform", false, [
+        stubLeaf("ADBE Scale", "Scale", host.PropertyValueType.TwoD, 2)
+    ])
+]);
+assert(throwsRefusal(function () { api.validatePoseLayer(fakeComp, conflictPose, ["scale", "pose"]); }, "Pose Scale conflict") ===
+    "Pose and Scale both change Scale.", "wrong refusal for Pose+Scale conflict");
+var conflictMovePose = stubLayer("ConflictMove", false, [
+    stubGroup("ADBE Transform Group", "Transform", false, [
+        stubLeaf("ADBE Position", "Position", host.PropertyValueType.TwoD_SPATIAL, 2)
+    ])
+]);
+assert(throwsRefusal(function () { api.validatePoseLayer(fakeComp, conflictMovePose, ["position", "pose"]); }, "Pose Move conflict") ===
+    "Pose and Move both change Move.", "wrong refusal for Pose+Move conflict");
+var conflictRotPose = stubLayer("ConflictRot", false, [
+    stubGroup("ADBE Transform Group", "Transform", false, [
+        stubLeaf("ADBE Rotate Z", "Rotation", host.PropertyValueType.OneD, 2)
+    ])
+]);
+assert(throwsRefusal(function () { api.validatePoseLayer(fakeComp, conflictRotPose, ["rotation", "pose"]); }, "Pose Rotate conflict") ===
+    "Pose and Rotate both change Rotate.", "wrong refusal for Pose+Rotate conflict");
+var conflictOpacityPose = stubLayer("ConflictOpacity", false, [
+    stubGroup("ADBE Transform Group", "Transform", false, [
+        stubLeaf("ADBE Opacity", "Opacity", host.PropertyValueType.OneD, 2)
+    ])
+]);
+assert(throwsRefusal(function () { api.validatePoseLayer(fakeComp, conflictOpacityPose, ["opacity", "pose"]); }, "Pose Opacity conflict") ===
+    "Pose and Opacity both change Opacity.", "wrong refusal for Pose+Opacity conflict");
+
+// Pose layer cannot be a target
+var targetPoseLayer = fakeLayer(fakeComp, 8, {
+    locked: false,
+    threeDLayer: false,
+    property: function () { return { canAddProperty: function () { return true; } }; }
+});
+assert(throwsRefusal(function () {
+    api.validateTarget(targetPoseLayer, [fakeLayer(fakeComp, 7, {})], ["pose"], "pr_1", 0, targetPoseLayer);
+}, "Pose layer as target") === "The pose layer can't be a target.", "wrong refusal when pose layer is target");
+
+// Pose on combined & separated Position uses base, never thisLayer.transform.position.value
+var posePosExpr = buildPoseExprForTest(
+    [{ accessor: '("ADBE Transform Group")("ADBE Position")', kind: 0, src: -1, dst: -1 }],
+    { isPosition: true }
+);
+assert(posePosExpr.indexOf("thisLayer.transform.position.value") === -1,
+    "Pose on combined Position must not read thisLayer.transform.position.value");
+close(evaluatePose(
+    [{ accessor: '("ADBE Transform Group")("ADBE Position")', kind: 0, src: -1, dst: -1 }],
+    { "ADBE Transform Group": makeGroup({ "ADBE Position": makeKeyedProp([0, 0], [40, 20]) }) },
+    { value: [0, 0], position: [0, 0], isPosition: true }
+), [30, 15], 0.001, "Pose on combined Position math is wrong");
+
+var poseSepPosExpr = buildPoseExprForTest(
+    [{ accessor: '("ADBE Transform Group")("ADBE Position_0")', kind: 0, src: -1, dst: -1 }],
+    { separatedAxis: 0 }
+);
+assert(poseSepPosExpr.indexOf("thisLayer.transform.position.value") === -1,
+    "Pose on separated Position must not read thisLayer.transform.position.value");
+close(evaluatePose(
+    [{ accessor: '("ADBE Transform Group")("ADBE Position_0")', kind: 0, src: -1, dst: -1 }],
+    { "ADBE Transform Group": makeGroup({ "ADBE Position_0": makeKeyedProp(0, 40) }) },
+    { value: 0, position: [0, 0], separatedAxis: 0 }
+), 30, 0.001, "Pose on separated Position math is wrong");
+
+// Pose with Delay, Variation, and Combine
+var delayedPoseDriver = makeDriver(function (t) { return [t < 0 ? 100 : 300, 0, 0]; });
+close(evaluatePose(
+    [{ accessor: '("ADBE Time Remapping")', kind: 0, src: -1, dst: -1 }],
+    { "ADBE Time Remapping": makeKeyedProp(0, 4) },
+    { value: 1, drivers: [delayedPoseDriver], lag: 200, controls: { Range: 200, Delay: 1 }, time: 0 }
+), 4, 0.001, "Pose Delay math is wrong");
+close(evaluatePose(
+    [{ accessor: '("ADBE Time Remapping")', kind: 0, src: -1, dst: -1 }],
+    { "ADBE Time Remapping": makeKeyedProp(0, 4) },
+    { value: 1, seed: 0.5, controls: { Variation: 50 } }
+), 1 + 0.75 * 1.25 * 4, 0.001, "Pose Variation math is wrong");
+var driverB = makeDriver([-100, 0, 0]);
+close(evaluatePose(
+    [{ accessor: '("ADBE Time Remapping")', kind: 0, src: -1, dst: -1 }],
+    { "ADBE Time Remapping": makeKeyedProp(0, 4) },
+    { value: 1, drivers: [driverA, driverB], controls: { Combine: 1 } }
+), 5, 0.001, "Pose Combine math is wrong");
+
+// Pose stacked after AutoCarousel block + Remove of only Pose block clears expression
+var stackedPoseExpr = buildPoseExprForTest(
+    [{ accessor: '("ADBE Transform Group")("ADBE Scale")', kind: 1, src: -1, dst: -1 }],
+    { existingExpression: api.rigStackWith("", acBlock) }
+);
+var parsedPoseStack = api.rigStackParse(stackedPoseExpr);
+assert(parsedPoseStack && parsedPoseStack.blocks.length === 2, "Pose did not stack with AutoCarousel");
+assert(parsedPoseStack.blocks[0].owner === "AutoCarousel" && parsedPoseStack.blocks[1].owner === "ProxRig",
+    "Stacked Pose order is wrong");
+assert(api.rigStackWithout(posePosExpr, "ProxRig") === "", "Removing the only Pose block did not clear the expression");
+
+// 3D pose to 2D target matching & evaluation
+var pose3DStub = stubLayer("Pose3D", true, [
+    stubGroup("ADBE Transform Group", "Transform", false, [
+        stubLeaf("ADBE Scale", "Scale", host.PropertyValueType.ThreeD, 2)
+    ])
+]);
+var pose3DScan = api.scanPoseLayer(pose3DStub);
+var target2DScaleStub = stubLayer("Target2DScale", false, [
+    stubGroup("ADBE Transform Group", "Transform", false, [
+        stubLeaf("ADBE Scale", "Scale", host.PropertyValueType.TwoD, 0)
+    ])
+]);
+var matched3Dto2D = api.matchFollower(target2DScaleStub, pose3DScan.sources, "pr_1");
+assert(matched3Dto2D.targets.length === 1 && matched3Dto2D.targets[0].parts.length === 1 &&
+    matched3Dto2D.targets[0].parts[0].src === -1 && matched3Dto2D.targets[0].parts[0].dst === -1,
+    "3D pose Scale to 2D target did not match");
+close(evaluatePose(
+    [{ accessor: '("ADBE Transform Group")("ADBE Scale")', kind: 1, src: -1, dst: -1 }],
+    { "ADBE Transform Group": makeGroup({ "ADBE Scale": makeKeyedProp([100, 100, 100], [200, 150, 300]) }) },
+    { value: [50, 80] }
+), [87.5, 110], 0.001, "3D pose to 2D target Scale evaluation is wrong");
+
+// layerHasConflictingOwnedExpression allows pose:0 on Scale for same instanceId
+var poseOnScaleExpr = buildPoseExprForTest(
+    [{ accessor: '("ADBE Transform Group")("ADBE Scale")', kind: 1, src: -1, dst: -1 }],
+    {}
+);
+var poseScaleTarget = {
+    numProperties: 1,
+    property: function (key) {
+        if (key === 1 || key === "ADBE Transform Group") {
+            return stubGroup("ADBE Transform Group", "Transform", false, [
+                stubLeaf("ADBE Scale", "Scale", host.PropertyValueType.TwoD, 0, { expression: poseOnScaleExpr })
+            ]);
+        }
+        return null;
+    }
+};
+assert(!api.layerHasConflictingOwnedExpression(poseScaleTarget, "pr_pose"),
+    "Pose expression on Scale was wrongly flagged as conflicting for same instance");
+
+// v9 selection context is refused as old; Bake refuses when AutoCarousel block is present
+var v9Layer = fakeLayer(fakeComp, 4, {
+    comment: "ProxRig:v9;id=pr_old;role=target;",
+    numProperties: 0,
+    property: function () { return null; }
+});
+assert(api.selectionContext(fakeComp, [v9Layer]).mode === "old", "v9 layer was not classified as old");
+var stackedMember = fakeLayer(fakeComp, 5, {
+    comment: "ProxRig:v10;id=pr_ac;role=target;props=scale;",
+    numProperties: 1,
+    property: function (i) {
+        if (i === 1) return {
+            propertyType: host.PropertyType.PROPERTY,
+            expression: api.rigStackWith(
+                api.rigStackWith("", "// AutoCarousel:v11:id=ac_1 begin\nrigStackValue = (function (value) { return value; })(rigStackValue);\n// AutoCarousel:v11 end"),
+                "// ProxRig:v10:pr_ac:scale begin\nrigStackValue = (function (value) { return value; })(rigStackValue);\n// ProxRig:v10 end"
+            )
+        };
+        return null;
+    }
+});
+var acComp = { id: 9, numLayers: 1, layer: function () { return stackedMember; } };
+assert(throwsRefusal(function () { api.bakePlansForRig(acComp, "pr_ac", [0, 1]); }, "Bake with AutoCarousel block") ===
+    "Bake the carousel first.", "wrong refusal when AutoCarousel block is present");
 
 console.log("ProxRig smoke tests passed: " + passed);

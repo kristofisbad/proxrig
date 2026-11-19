@@ -8,19 +8,37 @@
 
     var PANEL_NAME = "ProxRig";
     var EXPRESSION_PREFIX = "// ProxRig:";
-    var EXPRESSION_TAG = "// ProxRig:v9";
+    var EXPRESSION_TAG = "// ProxRig:v10";
     var OLD_EXPRESSION_PREFIX = "// ProximityField:";
     var OLD_CONTROL_PREFIX = "ProxRig Controls:";
     var OLD_FIELD_CONTROL_PREFIX = "ProximityField Controls:";
-    var RIG_LINE_PREFIX = "ProxRig:v9;";
+    var RIG_LINE_PREFIX = "ProxRig:v10;";
     var CONTROL_NAME = "ProxRig";
     var LINK_NAME = "ProxRig";
     var RANGE_NAME = "Range";
+    var POSE_NAME = "Pose";
     var DEFAULT_RANGE = 500;
     var DRIVER_PREFIX = "Driver ";
     var SLIDER = "ADBE Slider Control";
     var LAYER_CONTROL = "ADBE Layer Control";
     var MAX_BAKE_SAMPLES = 20000;
+    var KIND_ADD = 0;
+    var KIND_SCALE = 1;
+    var KIND_EXACT = 2;
+    var KIND_COLOR = 3;
+    var SEPARATOR = " \u203A ";
+
+    var PROPORTIONAL_MATCH_NAMES = [
+        "ADBE Scale",
+        "ADBE Opacity",
+        "ADBE Vector Rect Size",
+        "ADBE Vector Ellipse Size",
+        "ADBE Vector Scale",
+        "ADBE Vector Group Opacity",
+        "ADBE Vector Fill Opacity",
+        "ADBE Vector Stroke Opacity"
+    ];
+    var UNCOPIED_MATCH_NAMES = ["ADBE Marker"];
 
     // Optional guide controls. Their defaults leave the reaction unchanged,
     // and a missing one reads as its default, so rigs made before they
@@ -211,6 +229,121 @@
         }
     }
 
+    // ---- RigStack v1 (shared with AutoCarousel) ----
+
+    function rigStackParse(expression) {
+        var text = String(expression || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        while (text.length > 0 && text.charAt(text.length - 1) === "\n") {
+            text = text.substring(0, text.length - 1);
+        }
+        if (text === "") return null;
+        var lines = text.split("\n");
+        if (lines.length < 3 || lines[0] !== "// RigStack:v1" ||
+                lines[1] !== "var rigStackValue = value;" ||
+                lines[lines.length - 1] !== "rigStackValue;") {
+            return null;
+        }
+        var blocks = [];
+        for (var i = 2; i < lines.length - 1; i++) {
+            var line = lines[i];
+            if (line === "") continue;
+            var owner = "";
+            var endMarker = "";
+            if (line.indexOf("// AutoCarousel:v11:") === 0 && line.length > 26 &&
+                    line.substring(line.length - 6) === " begin") {
+                owner = "AutoCarousel";
+                endMarker = "// AutoCarousel:v11 end";
+            } else if (line.indexOf("// ProxRig:v10:") === 0 && line.length > 21 &&
+                    line.substring(line.length - 6) === " begin") {
+                owner = "ProxRig";
+                endMarker = "// ProxRig:v10 end";
+            } else {
+                return null;
+            }
+            var endIndex = -1;
+            for (var j = i + 1; j < lines.length - 1; j++) {
+                if (lines[j] === endMarker) {
+                    endIndex = j;
+                    break;
+                }
+                if (lines[j].indexOf("// AutoCarousel:") === 0 || lines[j].indexOf("// ProxRig:") === 0) {
+                    return null;
+                }
+            }
+            if (endIndex < 0) return null;
+            blocks.push({
+                owner: owner,
+                header: line,
+                text: lines.slice(i, endIndex + 1).join("\n")
+            });
+            i = endIndex;
+        }
+        return { blocks: blocks };
+    }
+
+    function rigStackBuild(blocks) {
+        if (!blocks || blocks.length === 0) return "";
+        var ac = [];
+        var pr = [];
+        for (var i = 0; i < blocks.length; i++) {
+            if (blocks[i].owner === "AutoCarousel") ac.push(blocks[i].text);
+            else if (blocks[i].owner === "ProxRig") pr.push(blocks[i].text);
+        }
+        var ordered = ac.concat(pr);
+        if (ordered.length === 0) return "";
+        return "// RigStack:v1\nvar rigStackValue = value;\n" + ordered.join("\n") + "\nrigStackValue;";
+    }
+
+    function rigStackWithout(expression, ownerPrefix) {
+        var parsed = rigStackParse(expression);
+        if (!parsed) return String(expression || "");
+        var kept = [];
+        for (var i = 0; i < parsed.blocks.length; i++) {
+            var block = parsed.blocks[i];
+            var match = block.owner === ownerPrefix ||
+                block.header.indexOf(ownerPrefix) === 0 ||
+                block.header.indexOf("// " + ownerPrefix) === 0;
+            if (!match) kept.push(block);
+        }
+        return rigStackBuild(kept);
+    }
+
+    function rigStackWith(expression, blockText) {
+        var block = String(blockText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        while (block.length > 0 && block.charAt(block.length - 1) === "\n") {
+            block = block.substring(0, block.length - 1);
+        }
+        var blockLines = block.split("\n");
+        var header = blockLines.length > 0 ? blockLines[0] : "";
+        var footer = blockLines.length > 1 ? blockLines[blockLines.length - 1] : "";
+        var owner = "";
+        if (header.indexOf("// AutoCarousel:v11:") === 0 && header.length > 26 &&
+                header.substring(header.length - 6) === " begin" &&
+                footer === "// AutoCarousel:v11 end") {
+            owner = "AutoCarousel";
+        } else if (header.indexOf("// ProxRig:v10:") === 0 && header.length > 21 &&
+                header.substring(header.length - 6) === " begin" &&
+                footer === "// ProxRig:v10 end") {
+            owner = "ProxRig";
+        } else {
+            return null;
+        }
+        var existing = String(expression || "");
+        if (existing === "") {
+            return rigStackBuild([{ owner: owner, header: header, text: block }]);
+        }
+        var parsed = rigStackParse(existing);
+        if (!parsed) return null;
+        var kept = [];
+        for (var i = 0; i < parsed.blocks.length; i++) {
+            if (parsed.blocks[i].owner !== owner) kept.push(parsed.blocks[i]);
+        }
+        kept.push({ owner: owner, header: header, text: block });
+        return rigStackBuild(kept);
+    }
+
+    // ---- end of RigStack v1 ----
+
     // ========== OWNERSHIP METADATA ==========
 
     function splitCommentLines(comment) {
@@ -271,26 +404,34 @@
         var raw = data.props.split(",");
         var result = [];
         for (var i = 0; i < raw.length; i++) {
-            if (propertyDef(raw[i])) result.push(raw[i]);
+            if (propertyDef(raw[i]) || raw[i] === "pose") result.push(raw[i]);
         }
         return result;
     }
 
-    // Splits "// ProxRig:v9:<id>:<kind>" into [id, kind], or null.
+    // Splits a RigStack ProxRig block header "// ProxRig:v10:<id>:<kind> begin" into [id, kind], or null.
     function expressionOwner(expression) {
-        var text = String(expression || "");
-        var newline = text.indexOf("\n");
-        var first = newline === -1 ? text : text.substring(0, newline);
+        var parsed = rigStackParse(expression);
+        if (!parsed) return null;
+        var header = "";
+        for (var i = 0; i < parsed.blocks.length; i++) {
+            if (parsed.blocks[i].owner === "ProxRig") {
+                header = parsed.blocks[i].header;
+                break;
+            }
+        }
+        if (!header) return null;
         var prefix = EXPRESSION_TAG + ":";
-        if (first.indexOf(prefix) !== 0) return null;
-        var rest = first.substring(prefix.length);
+        var suffix = " begin";
+        if (header.indexOf(prefix) !== 0 || header.substring(header.length - suffix.length) !== suffix) return null;
+        var rest = header.substring(prefix.length, header.length - suffix.length);
         var colon = rest.indexOf(":");
         return colon === -1 ? null : [rest.substring(0, colon), rest.substring(colon + 1)];
     }
 
     function expressionIsOurs(property) {
         try {
-            return String(property.expression || "").indexOf(EXPRESSION_TAG + ":") === 0;
+            return expressionOwner(property.expression) !== null;
         } catch (error) {
             return false;
         }
@@ -298,7 +439,35 @@
 
     function expressionOwnedBy(expression, instanceId, kind) {
         var owner = expressionOwner(expression);
-        return !!owner && owner[0] === instanceId && owner[1] === kind;
+        return !!owner && owner[0] === instanceId && (kind === undefined || owner[1] === kind);
+    }
+
+    function isShareableNewExpression(expression) {
+        var text = String(expression || "");
+        if (text === "") return true;
+        var parsed = rigStackParse(text);
+        if (!parsed) return false;
+        for (var i = 0; i < parsed.blocks.length; i++) {
+            if (parsed.blocks[i].owner === "ProxRig") return false;
+        }
+        return true;
+    }
+
+    function hasAutoCarouselBlock(expression) {
+        var parsed = rigStackParse(expression);
+        if (!parsed) return false;
+        for (var i = 0; i < parsed.blocks.length; i++) {
+            if (parsed.blocks[i].owner === "AutoCarousel") return true;
+        }
+        return false;
+    }
+
+    function forEachOwnedExpression(layer, instanceId, callback) {
+        forEachProperty(layer, function (property) {
+            var owner = null;
+            try { owner = expressionOwner(property.expression); } catch (error) {}
+            if (owner && owner[0] === instanceId) callback(property, owner[1]);
+        });
     }
 
     function layerRigId(layer) {
@@ -306,14 +475,19 @@
         if (data) return data.id;
         // Metadata was removed by hand: fall back to the owned expressions.
         var found = "";
-        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-            var property = targetProperty(layer, PROPERTY_DEFS[i].id);
-            var owner = property ? expressionOwner(property.expression) : null;
-            if (!owner) continue;
-            if (found && found !== owner[0]) return "";
+        var conflict = false;
+        forEachProperty(layer, function (property) {
+            if (conflict) return;
+            var owner = null;
+            try { owner = expressionOwner(property.expression); } catch (error) {}
+            if (!owner) return;
+            if (found && found !== owner[0]) {
+                conflict = true;
+                return;
+            }
             found = owner[0];
-        }
-        return found;
+        });
+        return conflict ? "" : found;
     }
 
     function findControllers(comp, instanceId) {
@@ -386,17 +560,28 @@
     }
 
     function layerHasConflictingOwnedExpression(layer, instanceId) {
+        var conflict = false;
+        forEachProperty(layer, function (property) {
+            if (conflict) return;
+            var owner = null;
+            try { owner = expressionOwner(property.expression); } catch (error) {}
+            if (owner && owner[0] !== instanceId) conflict = true;
+        });
+        if (conflict) return true;
         for (var i = 0; i < PROPERTY_DEFS.length; i++) {
             var property = targetProperty(layer, PROPERTY_DEFS[i].id);
-            if (property && expressionIsOurs(property) &&
-                    !expressionOwnedBy(property.expression, instanceId, PROPERTY_DEFS[i].id)) {
-                return true;
+            if (property && expressionIsOurs(property)) {
+                var propOwner = expressionOwner(property.expression);
+                if (!propOwner || propOwner[0] !== instanceId ||
+                        (propOwner[1] !== PROPERTY_DEFS[i].id && propOwner[1].indexOf("pose:") !== 0)) {
+                    return true;
+                }
             }
         }
         return false;
     }
 
-    // mode: "rig" (one v9 reaction), "old", "mixed", or "new".
+    // mode: "rig" (one v10 reaction), "old", "mixed", or "new".
     function selectionContext(comp, layers) {
         var ids = selectionRigIds(layers);
         var old = false;
@@ -504,6 +689,7 @@
                 return effect.name;
             }
         }
+        if (effect.name === POSE_NAME && effect.matchName === LAYER_CONTROL) return POSE_NAME;
         return driverNumber(effect) > 0 ? effect.name : "";
     }
 
@@ -617,7 +803,7 @@
     }
 
     function validateUpdateControlIdentity(controller, members, instanceId) {
-        var names = [RANGE_NAME];
+        var names = [RANGE_NAME, POSE_NAME];
         for (var o = 0; o < OPTION_DEFS.length; o++) names.push(OPTION_DEFS[o].name);
         for (var p = 0; p < PROPERTY_DEFS.length; p++) names.push(PROPERTY_DEFS[p].effectName);
         for (var n = 0; n < names.length; n++) {
@@ -656,6 +842,13 @@
             if (layer && !isCameraOrLight(layer) && !sameLayer(layer, controller)) drivers.push(layer);
         }
         return drivers;
+    }
+
+    function controllerPoseLayer(controller, comp) {
+        var effect = findUniqueEffect(controller, POSE_NAME, LAYER_CONTROL);
+        if (!effect) return null;
+        var layer = layerFromControl(effect, comp);
+        return layer && !sameLayer(layer, controller) ? layer : null;
     }
 
     function driverControlSnapshot(controller) {
@@ -731,7 +924,10 @@
         }
         for (i = 0; i < propertyIds.length; i++) {
             var definition = propertyDef(propertyIds[i]);
-            ordered.push({ name: definition.effectName, matchName: definition.effectMatchName });
+            if (definition) ordered.push({ name: definition.effectName, matchName: definition.effectMatchName });
+        }
+        if (arrayIndexOf(propertyIds, "pose") !== -1) {
+            ordered.push({ name: POSE_NAME, matchName: LAYER_CONTROL });
         }
         for (i = 1; i <= driverCount; i++) ordered.push({ name: DRIVER_PREFIX + i, matchName: LAYER_CONTROL });
         // Move each control to the top in reverse order, reacquiring every
@@ -745,7 +941,7 @@
         }
     }
 
-    function ensureControllerEffects(controller, drivers, propertyIds, addedNames) {
+    function ensureControllerEffects(controller, drivers, propertyIds, addedNames, poseLayer) {
         ensureEffect(controller, RANGE_NAME, SLIDER, DEFAULT_RANGE, addedNames);
         var i;
         for (i = 0; i < OPTION_DEFS.length; i++) {
@@ -753,8 +949,13 @@
         }
         for (i = 0; i < propertyIds.length; i++) {
             var definition = propertyDef(propertyIds[i]);
-            ensureEffect(controller, definition.effectName, definition.effectMatchName,
-                definition.defaultAmount, addedNames);
+            if (definition) {
+                ensureEffect(controller, definition.effectName, definition.effectMatchName,
+                    definition.defaultAmount, addedNames);
+            }
+        }
+        if (arrayIndexOf(propertyIds, "pose") !== -1 && poseLayer) {
+            setLayerControl(ensureEffect(controller, POSE_NAME, LAYER_CONTROL, undefined, addedNames), poseLayer);
         }
         for (i = 0; i < drivers.length; i++) {
             setLayerControl(ensureEffect(controller, DRIVER_PREFIX + (i + 1), LAYER_CONTROL, undefined, addedNames),
@@ -769,18 +970,26 @@
     function targetLinkName(layer, instanceId) {
         var data = parseRigLine(layer.comment);
         if (data && data.link) return data.link;
-        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-            var property = targetProperty(layer, PROPERTY_DEFS[i].id);
-            if (!property || !expressionOwnedBy(property.expression, instanceId, PROPERTY_DEFS[i].id)) continue;
-            var expression = String(property.expression || "");
+        var found = "";
+        forEachOwnedExpression(layer, instanceId, function (property) {
+            if (found) return;
+            var parsed = rigStackParse(property.expression);
+            if (!parsed) return;
+            var blockText = "";
+            for (var b = 0; b < parsed.blocks.length; b++) {
+                if (parsed.blocks[b].owner === "ProxRig") {
+                    blockText = parsed.blocks[b].text;
+                    break;
+                }
+            }
             var token = 'effect("';
-            var start = expression.indexOf(token);
-            if (start === -1) continue;
+            var start = blockText.indexOf(token);
+            if (start === -1) return;
             start += token.length;
-            var end = expression.indexOf('")(1)', start);
-            if (end > start) return expression.substring(start, end);
-        }
-        return "";
+            var end = blockText.indexOf('")(1)', start);
+            if (end > start) found = blockText.substring(start, end);
+        });
+        return found;
     }
 
     function ensureTargetLink(layer, controller, name, addedLinks) {
@@ -840,6 +1049,370 @@
         return true;
     }
 
+    // ---- Ported from cascade/Cascade.jsx 0a659eb ----
+
+    function isIndexedGroup(group) {
+        try { return group.propertyType === PropertyType.INDEXED_GROUP; } catch (error) { return false; }
+    }
+
+    function isLeafProperty(property) {
+        try { return property.propertyType === PropertyType.PROPERTY; } catch (error) { return false; }
+    }
+
+    // One step of a property path. Children of indexed groups (effects,
+    // shape groups, masks, text animators) are named by the user, so they
+    // are identified by name and by their position among same-type siblings.
+    function childSegments(group) {
+        var count = 0;
+        try { count = group.numProperties; } catch (countError) { return []; }
+        var indexed = isIndexedGroup(group);
+        var children = [];
+        var i;
+        for (i = 1; i <= count; i++) {
+            var child = null;
+            try { child = group.property(i); } catch (childError) {}
+            var matchName = "";
+            var name = "";
+            try { matchName = child.matchName; name = child.name; } catch (nameError) {}
+            children.push({ property: child, index: i, matchName: matchName, name: name });
+        }
+        var segments = [];
+        for (i = 0; i < children.length; i++) {
+            var ordinal = 0;
+            var sameName = 0;
+            for (var j = 0; j < children.length; j++) {
+                if (matchKey(children[j].matchName) === matchKey(children[i].matchName) && j <= i) ordinal++;
+                if (children[j].name === children[i].name) sameName++;
+            }
+            segments.push({
+                property: children[i].property,
+                index: children[i].index,
+                matchName: children[i].matchName,
+                name: children[i].name,
+                ordinal: ordinal,
+                indexed: indexed,
+                nameUnique: sameName === 1
+            });
+        }
+        return segments;
+    }
+
+    function walkProperties(group, path, segments, visit) {
+        var children = childSegments(group);
+        for (var i = 0; i < children.length; i++) {
+            var child = children[i];
+            if (!child.property) continue;
+            var childPath = path.concat([child.index]);
+            var childSegs = segments.concat([{
+                matchName: child.matchName,
+                name: child.name,
+                index: child.index,
+                ordinal: child.ordinal,
+                indexed: child.indexed,
+                nameUnique: child.nameUnique
+            }]);
+            if (isLeafProperty(child.property)) visit(child.property, childPath, childSegs);
+            else walkProperties(child.property, childPath, childSegs, visit);
+        }
+    }
+
+    function propertyAtPath(layer, path) {
+        var current = layer;
+        for (var i = 0; i < path.length; i++) {
+            current = current.property(path[i]);
+            if (!current) return null;
+        }
+        return current;
+    }
+
+    function pathText(path) {
+        return path.join(".");
+    }
+
+    // Pseudo effects (Dropdown Menu Control) get a unique match name per
+    // instance, so they are compared without that unique part.
+    function matchKey(matchName) {
+        return String(matchName).replace(/^Pseudo\/@@[A-Za-z0-9+\/=]*/, "Pseudo/@@");
+    }
+
+    function isPseudo(matchName) {
+        return String(matchName).indexOf("Pseudo/") === 0;
+    }
+
+    function accessorCode(segments) {
+        var code = "";
+        for (var i = 0; i < segments.length; i++) {
+            var segment = segments[i];
+            if (!segment.indexed && isPseudo(segment.matchName)) code += "(" + segment.index + ")";
+            else if (!segment.indexed) code += "(\"" + escapeExpressionString(segment.matchName) + "\")";
+            else if (segment.nameUnique) code += "(\"" + escapeExpressionString(segment.name) + "\")";
+            else code += "(" + segment.index + ")";
+        }
+        return code;
+    }
+
+    function segmentKey(segments) {
+        var parts = [];
+        for (var i = 0; i < segments.length; i++) {
+            parts.push(matchKey(segments[i].matchName) + (segments[i].indexed ? "#" + segments[i].ordinal : ""));
+        }
+        return parts.join("/").replace(/[\r\n]/g, " ");
+    }
+
+    function segmentLabel(segments) {
+        var names = [];
+        for (var i = 0; i < segments.length; i++) names.push(segments[i].name);
+        return names.join(SEPARATOR);
+    }
+
+    // Target lookup: the same name and match name, otherwise the same
+    // match name at the same position among same-type siblings.
+    function resolveSegments(layer, segments) {
+        var group = layer;
+        var path = [];
+        for (var i = 0; i < segments.length; i++) {
+            var segment = segments[i];
+            var children = childSegments(group);
+            var found = null;
+            var c;
+            if (!segment.indexed) {
+                for (c = 0; c < children.length; c++) {
+                    if (matchKey(children[c].matchName) === matchKey(segment.matchName)) { found = children[c]; break; }
+                }
+            } else {
+                for (c = 0; c < children.length; c++) {
+                    if (matchKey(children[c].matchName) === matchKey(segment.matchName) &&
+                            children[c].name === segment.name && children[c].nameUnique) {
+                        found = children[c];
+                        break;
+                    }
+                }
+                if (!found) {
+                    for (c = 0; c < children.length; c++) {
+                        if (matchKey(children[c].matchName) === matchKey(segment.matchName) &&
+                                children[c].ordinal === segment.ordinal) {
+                            found = children[c];
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!found || !found.property) return null;
+            path.push(found.index);
+            group = found.property;
+        }
+        return isLeafProperty(group) ? { property: group, path: path } : null;
+    }
+
+    function transformGroup(layer) {
+        try { return layer.property("ADBE Transform Group"); } catch (error) { return null; }
+    }
+
+    function transformChild(layer, matchName) {
+        var transform = transformGroup(layer);
+        if (!transform) return null;
+        var property = null;
+        try { property = transform.property(matchName); } catch (error) {}
+        if (!property) return null;
+        return { property: property, path: [transform.propertyIndex, property.propertyIndex] };
+    }
+
+    function layerDimensions(layer) {
+        try { return layer.threeDLayer ? 3 : 2; } catch (error) { return 2; }
+    }
+
+    function supportedValueType(type) {
+        return type === PropertyValueType.OneD ||
+            type === PropertyValueType.TwoD ||
+            type === PropertyValueType.ThreeD ||
+            type === PropertyValueType.TwoD_SPATIAL ||
+            type === PropertyValueType.ThreeD_SPATIAL ||
+            type === PropertyValueType.COLOR;
+    }
+
+    function separatedComponent(property) {
+        var matchName = "";
+        try { matchName = property.matchName; } catch (error) {}
+        var match = /^ADBE Position_([012])$/.exec(matchName);
+        return match ? Number(match[1]) : -1;
+    }
+
+    function allKeysHold(property) {
+        try {
+            for (var i = 1; i <= property.numKeys; i++) {
+                if (property.keyInInterpolationType(i) !== KeyframeInterpolationType.HOLD ||
+                        property.keyOutInterpolationType(i) !== KeyframeInterpolationType.HOLD) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (error) {
+            return false;
+        }
+    }
+
+    function isDropdown(property) {
+        try { return property.isDropdownEffect === true; } catch (error) { return false; }
+    }
+
+    // Pose properties that the separation state hides from the timeline.
+    function hiddenBySeparation(property) {
+        try {
+            if (property.isSeparationLeader && property.dimensionsSeparated) return true;
+            if (property.isSeparationFollower && !property.separationLeader.dimensionsSeparated) return true;
+        } catch (error) {}
+        return false;
+    }
+
+    function sourceRefusal(property) {
+        var matchName = "";
+        try { matchName = property.matchName; } catch (nameError) {}
+        if (arrayIndexOf(UNCOPIED_MATCH_NAMES, matchName) !== -1) return "not copied";
+        var type = null;
+        try { type = property.propertyValueType; } catch (typeError) {}
+        if (!supportedValueType(type)) return "not copied";
+        if (!property.canSetExpression) return "cannot take an expression";
+        return "";
+    }
+
+    function makeSource(layer, property, path, segments) {
+        var matchName = property.matchName;
+        var type = property.propertyValueType;
+        var checkbox = type === PropertyValueType.OneD && segments[0].matchName === "ADBE Effect Parade" &&
+            allKeysHold(property);
+        var hold = isDropdown(property) || checkbox;
+        var kind = KIND_ADD;
+        if (hold) kind = KIND_EXACT;
+        else if (type === PropertyValueType.COLOR) kind = KIND_COLOR;
+        else if (arrayIndexOf(PROPORTIONAL_MATCH_NAMES, matchName) !== -1) kind = KIND_SCALE;
+        var inTransform = segments.length === 2 && segments[0].matchName === "ADBE Transform Group";
+        return {
+            key: segmentKey(segments),
+            accessor: accessorCode(segments),
+            label: segmentLabel(segments),
+            path: path,
+            segments: segments,
+            matchName: matchName,
+            valueType: type,
+            kind: kind,
+            hold: hold,
+            separated: inTransform ? separatedComponent(property) : -1,
+            combinedPosition: inTransform && matchName === "ADBE Position",
+            dimensions: layerDimensions(layer)
+        };
+    }
+
+    function scanPoseLayer(layer) {
+        var sources = [];
+        var skipped = [];
+        var keyed = 0;
+        walkProperties(layer, [], [], function (property, path, segments) {
+            var keys = 0;
+            try { keys = property.numKeys; } catch (keyError) {}
+            if (keys < 2 || hiddenBySeparation(property)) return;
+            keyed++;
+            var reason = sourceRefusal(property);
+            if (reason) {
+                skipped.push(layer.name + SEPARATOR + segmentLabel(segments) + ": " + reason + ".");
+                return;
+            }
+            sources.push(makeSource(layer, property, path, segments));
+        });
+        return { sources: sources, skipped: skipped, keyed: keyed };
+    }
+
+    function mapSource(follower, source) {
+        var position;
+        var followerDims = layerDimensions(follower);
+        if (source.separated >= 0) {
+            if (source.separated >= followerDims) return [];
+            position = transformChild(follower, "ADBE Position");
+            if (!position) return null;
+            if (position.property.dimensionsSeparated) {
+                var component = transformChild(follower, "ADBE Position_" + source.separated);
+                return component ? [{ property: component.property, path: component.path, src: -1, dst: -1 }] : null;
+            }
+            return [{ property: position.property, path: position.path, src: -1, dst: source.separated }];
+        }
+        if (source.combinedPosition) {
+            position = transformChild(follower, "ADBE Position");
+            if (!position) return null;
+            if (!position.property.dimensionsSeparated) {
+                return [{ property: position.property, path: position.path, src: -1, dst: -1 }];
+            }
+            var mapped = [];
+            var count = Math.min(source.dimensions, followerDims);
+            for (var k = 0; k < count; k++) {
+                var separated = transformChild(follower, "ADBE Position_" + k);
+                if (separated) mapped.push({ property: separated.property, path: separated.path, src: k, dst: -1 });
+            }
+            return mapped.length > 0 ? mapped : null;
+        }
+        var resolved = resolveSegments(follower, source.segments);
+        return resolved ? [{ property: resolved.property, path: resolved.path, src: -1, dst: -1 }] : null;
+    }
+
+    function isColorType(type) {
+        return type === PropertyValueType.COLOR;
+    }
+
+    function targetRefusal(property, source, part, instanceId, targetLayer) {
+        if (!property.canSetExpression) return "cannot take an expression";
+        if (property.matchName === "ADBE Time Remapping" && targetLayer && targetLayer.timeRemapEnabled === false) {
+            return "Time Remap is not enabled";
+        }
+        var type = null;
+        try { type = property.propertyValueType; } catch (typeError) {}
+        if (!supportedValueType(type)) return "has a different type";
+        if (part.src < 0 && part.dst < 0 && isColorType(type) !== isColorType(source.valueType)) {
+            return "has a different type";
+        }
+        var expression = String(property.expression || "");
+        if (expression !== "" && !expressionOwnedBy(expression, instanceId) && !isShareableNewExpression(expression)) {
+            return "has its own expression";
+        }
+        return "";
+    }
+
+    function matchFollower(follower, sources, instanceId) {
+        var targets = [];
+        var skipped = [];
+        for (var s = 0; s < sources.length; s++) {
+            var source = sources[s];
+            var mapped = mapSource(follower, source);
+            if (mapped === null) {
+                skipped.push(follower.name + SEPARATOR + source.label + ": no match.");
+                continue;
+            }
+            for (var m = 0; m < mapped.length; m++) {
+                var part = { source: s, src: mapped[m].src, dst: mapped[m].dst };
+                var reason = targetRefusal(mapped[m].property, source, part, instanceId, follower);
+                if (reason) {
+                    skipped.push(follower.name + SEPARATOR + source.label + ": " + reason + ".");
+                    continue;
+                }
+                var target = null;
+                for (var t = 0; t < targets.length; t++) {
+                    if (pathText(targets[t].path) === pathText(mapped[m].path)) target = targets[t];
+                }
+                if (!target) {
+                    target = {
+                        path: mapped[m].path,
+                        key: source.separated >= 0 || source.combinedPosition ?
+                            "ADBE Transform Group/" + mapped[m].property.matchName : source.key,
+                        label: source.label,
+                        parts: []
+                    };
+                    targets.push(target);
+                }
+                target.parts.push(part);
+            }
+        }
+        return { targets: targets, skipped: skipped };
+    }
+
+    // ---- end of port ----
+
     // ========== EXPRESSION BUILDER ==========
 
     // Shared expression helpers. center(L,t) is a driver's world center at
@@ -851,24 +1424,23 @@
         "function center(L,t){try{if(!L.hasVideo)return null;var a=L.anchorPoint.valueAtTime(t);if(a.length>2)return xyz(L.toWorld(a,t));var r=L.sourceRectAtTime(t,false);return xyz(L.toWorld([r.left+r.width/2,r.top+r.height/2,0],t));}catch(e){return null;}}"
     ];
 
-    // Distance is true XYZ distance. A 2D point is deliberately padded with
-    // Z=0, while 3D targets use their anchor point rather than source bounds.
-    // Any missing guide, Range, amount, or driver returns the underlying
-    // value; a missing option control reads as its neutral default.
-    //
-    // Per target, `lag` (px, measured at Create/Update) and `seed` (-1..1)
-    // are fixed literals: Delay reads the drivers `Delay * lag / Range`
-    // seconds earlier, and Variation scales the amount by 1 + Variation% * seed.
-    function buildExpression(config) {
-        var unmove = config.kind !== "position" && config.hasMove;
-        var lines = [EXPRESSION_TAG + ":" + config.instanceId + ":" + config.kind];
-        lines = lines.concat(EXPRESSION_HELPERS);
-        lines.push("function react(base){");
-        lines.push('var C=null;try{C=effect("' + escapeExpressionString(config.linkName) + '")(1);if(C&&!C.effect)C=thisComp.layer(C);}catch(e){C=null;}');
-        // A deleted guide or driver reads as the control's own layer.
-        lines.push("if(!C||C.index===thisLayer.index)return base;");
-        lines.push('var R,amt;try{R=Math.max(0.001,C.effect("' + RANGE_NAME + '")(1));amt=C.effect("' +
-            escapeExpressionString(config.amountName) + '")(1);}catch(e){return base;}');
+    var POSE_EXPRESSION_HELPERS = [
+        "function pcopy(v){if(typeof v==\"number\")return v;var o=[];for(var i=0;i<v.length;i++)o.push(v[i]);return o;}",
+        "function ppart(v,i){return i<0||typeof v==\"number\"?v:v[i];}",
+        "function pmix(own,full,rest,kind,s){if(kind==2)return s>=0.5?full:own;if(kind==3)return own+s*(full-own);if(kind==1&&Math.abs(rest)>0.000001)return own*(1+s*(full/rest-1));return own+s*(full-rest);}",
+        "function pmixAll(own,full,rest,kind,s){if(typeof full==\"number\")full=[full];if(typeof rest==\"number\")rest=[rest];if(typeof own==\"number\")return pmix(own,full[0],rest[0],kind,s);var o=[];for(var i=0;i<own.length;i++)o.push(i<full.length?pmix(own[i],full[i],rest[i],kind,s):own[i]);return o;}"
+    ];
+
+    function wrapRigStackBlock(instanceId, kind, innerLines, existingExpression) {
+        var header = EXPRESSION_TAG + ":" + instanceId + ":" + kind + " begin";
+        var block = [header, "rigStackValue = (function (value) {", "try {"]
+            .concat(innerLines)
+            .concat(["return react(value);", "} catch (e) { return value; }", "})(rigStackValue);", EXPRESSION_TAG + " end"]);
+        return rigStackWith(existingExpression || "", block.join("\n"));
+    }
+
+    function reactPreambleLines(config, unmove, isPosition) {
+        var lines = [];
         // Read .value explicitly: a Property object is always truthy.
         lines.push("function opt(n){try{var p=C.effect(n)(1),v=p&&p.value!==undefined?p.value:p;return isFinite(v)?+v:0;}catch(e){return 0;}}");
         lines.push('var I=cl(opt("Inner Range"),0,R),K=opt("Combine")?1:0,vf=1+opt("Variation")/100*' +
@@ -880,13 +1452,6 @@
         // strengths add up to 1 and pulls add up to length 1.
         lines.push("function field(q,pts){var s=0,v=[0,0,0],bd=1e100;for(var n=0;n<pts.length;n++){var x=pts[n][0]-q[0],y=pts[n][1]-q[1],z=pts[n][2]-q[2],d=Math.sqrt(x*x+y*y+z*z),w=fall(d),u=d>0.000001?[x/d*w,y/d*w,z/d*w]:[0,0,0];if(K){s+=w;v=[v[0]+u[0],v[1]+u[1],v[2]+u[2]];}else if(d<bd){bd=d;s=w;v=u;}}if(K){s=Math.min(1,s);var m=Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);if(m>1)v=[v[0]/m,v[1]/m,v[2]/m];}return [s,v[0],v[1],v[2]];}");
         if (unmove) {
-            // Other reactions see the evaluated Position. Invert the owned Move
-            // so every reaction measures the same pre-Move center. Move shifts
-            // a layer by at most |a|, so with every driver beyond Range + |a|
-            // nothing moved. Nearest mode solves per driver (the field jumps
-            // between drivers), nearest to the moved point first, and keeps
-            // the first solution whose nearest driver matches. AE's expression
-            // engine is slow at math, so this stays lean.
             lines.push("function unmove(q,pts,a){if(!q||!pts.length||Math.abs(a)<0.000001)return q;" +
                 "var dq=[],reach=R+Math.abs(a),inReach=false;for(var n=0;n<pts.length;n++){dq.push(ds(pts[n],q));if(dq[n]<reach)inReach=true;}if(!inReach)return q;" +
                 "function fwd(g){var f=field(g,pts);return [g[0]+f[1]*a,g[1]+f[2]*a,g[2]+f[3]*a];}" +
@@ -895,7 +1460,13 @@
                 "var tried=[];for(var t=0;t<pts.length;t++){var j=-1;for(n=0;n<pts.length;n++)if(!tried[n]&&dq[n]<reach&&(j<0||dq[n]<dq[j]))j=n;if(j<0)break;tried[j]=true;" +
                 "var c=solve([pts[j]]),bi=0;for(n=1;n<pts.length;n++)if(ds(pts[n],c)<ds(pts[bi],c))bi=n;if(bi===j&&ds(fwd(c),q)<0.05)return c;}return q;}");
         }
-        if (config.kind === "position") {
+        if (config.separatedAxis >= 0) {
+            var ax = config.separatedAxis;
+            lines.push("var P=[0,0,0];try{P[0]=" + (ax === 0 ? "base" : 'thisLayer.transform("ADBE Position_0").value') + ";}catch(e){}" +
+                "try{P[1]=" + (ax === 1 ? "base" : 'thisLayer.transform("ADBE Position_1").value') + ";}catch(e){}" +
+                "try{P[2]=" + (ax === 2 ? "base" : '(thisLayer.threeDLayer?thisLayer.transform("ADBE Position_2").value:0)') + ";}catch(e){}" +
+                "var anchor=thisLayer.hasParent?xyz(thisLayer.parent.toWorld(P)):xyz(P);");
+        } else if (isPosition) {
             lines.push("var anchor=thisLayer.hasParent?xyz(thisLayer.parent.toWorld(base)):xyz(base);");
         } else {
             // The anchor sits at Position in parent space. Reading Position
@@ -909,7 +1480,29 @@
         lines.push("var pts=[];for(var i=1;i<=" + config.driverCount + ";i++){try{var L=C.effect(\"" + DRIVER_PREFIX + "\"+i)(1);if(L&&!L.toWorld)L=thisComp.layer(L);if(L.index===C.index)continue;var p=center(L,td);if(p)pts.push(p);}catch(e){}}");
         if (unmove) lines.push('try{me=unmove(me,pts,opt("Move")*vf);}catch(e){}');
         lines.push("if(!me||!pts.length)return base;");
-        lines.push("var f=field(me,pts),strength=f[0];amt*=vf;");
+        lines.push("var f=field(me,pts),strength=f[0];");
+        return lines;
+    }
+
+    // Distance is true XYZ distance. A 2D point is deliberately padded with
+    // Z=0, while 3D targets use their anchor point rather than source bounds.
+    // Any missing guide, Range, amount, or driver returns the underlying
+    // value; a missing option control reads as its neutral default.
+    //
+    // Per target, `lag` (px, measured at Create/Update) and `seed` (-1..1)
+    // are fixed literals: Delay reads the drivers `Delay * lag / Range`
+    // seconds earlier, and Variation scales the amount by 1 + Variation% * seed.
+    function buildExpression(config) {
+        var unmove = config.kind !== "position" && config.hasMove;
+        var lines = [].concat(EXPRESSION_HELPERS);
+        lines.push("function react(base){");
+        lines.push('var C=null;try{C=effect("' + escapeExpressionString(config.linkName) + '")(1);if(C&&!C.effect)C=thisComp.layer(C);}catch(e){C=null;}');
+        // A deleted guide or driver reads as the control's own layer.
+        lines.push("if(!C||C.index===thisLayer.index)return base;");
+        lines.push('var R,amt;try{R=Math.max(0.001,C.effect("' + RANGE_NAME + '")(1));amt=C.effect("' +
+            escapeExpressionString(config.amountName) + '")(1);}catch(e){return base;}');
+        lines = lines.concat(reactPreambleLines(config, unmove, config.kind === "position"));
+        lines.push("amt*=vf;");
         if (config.kind === "position") {
             lines.push("var world=[anchor[0]+f[1]*amt,anchor[1]+f[2]*amt,anchor[2]+f[3]*amt];");
             lines.push("var local=thisLayer.hasParent?thisLayer.parent.fromWorld(world):world;");
@@ -922,8 +1515,34 @@
             lines.push("return base+strength*amt;");
         }
         lines.push("}");
-        lines.push("react(value);");
-        return lines.join("\n");
+        return wrapRigStackBlock(config.instanceId, config.kind, lines, config.existingExpression);
+    }
+
+    function buildPoseExpression(config) {
+        var unmove = !!config.hasMove;
+        var lines = [].concat(EXPRESSION_HELPERS).concat(POSE_EXPRESSION_HELPERS);
+        lines.push("function react(base){");
+        lines.push('var C=null;try{C=effect("' + escapeExpressionString(config.linkName) + '")(1);if(C&&!C.effect)C=thisComp.layer(C);}catch(e){C=null;}');
+        lines.push("if(!C||C.index===thisLayer.index)return base;");
+        lines.push('var R,PL=null;try{R=Math.max(0.001,C.effect("' + RANGE_NAME + '")(1));PL=C.effect("' + POSE_NAME + '")(1);if(PL&&!PL.effect)PL=thisComp.layer(PL);}catch(e){return base;}');
+        lines.push("if(!PL||PL.index===C.index)return base;");
+        lines = lines.concat(reactPreambleLines(config, unmove, !!config.isPosition));
+        lines.push("var s=strength*vf,out=pcopy(base);");
+        for (var i = 0; i < config.parts.length; i++) {
+            var part = config.parts[i];
+            lines.push("try{var sp=PL" + part.accessor + ";if(sp&&sp.numKeys>=2){var r0=sp.key(1).value,r1=sp.key(sp.numKeys).value;");
+            if (part.dst >= 0) {
+                lines.push("out[" + part.dst + "]=pmix(out[" + part.dst + "],ppart(r1," + part.src + "),ppart(r0," + part.src + ")," + part.kind + ",s);");
+            } else if (part.src >= 0) {
+                lines.push("out=pmix(out,ppart(r1," + part.src + "),ppart(r0," + part.src + ")," + part.kind + ",s);");
+            } else {
+                lines.push("out=pmixAll(out,r1,r0," + part.kind + ",s);");
+            }
+            lines.push("}}catch(e){}");
+        }
+        lines.push("return out;");
+        lines.push("}");
+        return wrapRigStackBlock(config.instanceId, config.kind, lines, config.existingExpression);
     }
 
     function setAndValidateExpression(property, expression) {
@@ -947,7 +1566,8 @@
             dimensions: property.value.length === 3 ? 3 : 2,
             offset: target.offset,
             lag: target.lag,
-            seed: target.seed
+            seed: target.seed,
+            existingExpression: String(property.expression || "")
         }));
     }
 
@@ -958,18 +1578,30 @@
     // Measures each target's distance (px) from its pre-Move center to the
     // nearest driver at `time`. Scripts have no toWorld, so a temporary
     // expression on a slider on the guide does the math and is then removed.
-    // Owned Position expressions are switched off while measuring; callers
-    // re-apply them. Returns 0 for a target it cannot measure.
+    // Owned ProxRig blocks on Position are stripped while measuring so any
+    // AutoCarousel blocks stay active; they are restored afterwards.
     function measureLags(controller, targets, offsets, drivers, time) {
         var lags = [];
         var probeName = uniqueEffectName(controller, "ProxRig measure");
         addNamedEffect(controller, SLIDER, probeName);
+        var savedPositions = [];
         try {
             var driverIndexes = [];
             for (var d = 0; d < drivers.length; d++) driverIndexes.push(drivers[d].index);
+            var posMatchNames = ["ADBE Position", "ADBE Position_0", "ADBE Position_1", "ADBE Position_2"];
             for (var i = 0; i < targets.length; i++) {
-                var position = targetProperty(targets[i], "position");
-                if (position && expressionIsOurs(position)) position.expressionEnabled = false;
+                var targetSaved = [];
+                for (var pm = 0; pm < posMatchNames.length; pm++) {
+                    var posProp = transformProperty(targets[i], posMatchNames[pm]);
+                    if (posProp && expressionIsOurs(posProp)) {
+                        var origExpr = String(posProp.expression || "");
+                        targetSaved.push({ property: posProp, expression: origExpr, enabled: posProp.expressionEnabled });
+                        savedPositions.push(targetSaved[targetSaved.length - 1]);
+                        var stripped = rigStackWithout(origExpr, "ProxRig");
+                        posProp.expression = stripped;
+                        if (stripped) posProp.expressionEnabled = true;
+                    }
+                }
                 var slider = findEffect(controller, probeName, SLIDER).property(1);
                 slider.expression = EXPRESSION_HELPERS.join("\n") + "\n" +
                     "var T=thisComp.layer(" + targets[i].index + "),P=T.transform.position.value;" +
@@ -983,8 +1615,10 @@
                     if (!slider.expressionError) lag = slider.valueAtTime(time, false);
                 } catch (readError) {}
                 lags.push(isFinite(lag) && lag > 0 ? Math.round(lag * 1000) / 1000 : 0);
+                for (var s = 0; s < targetSaved.length; s++) restorePropertySnapshot(targetSaved[s]);
             }
         } finally {
+            for (var r = savedPositions.length - 1; r >= 0; r--) restorePropertySnapshot(savedPositions[r]);
             removeEffect(findEffect(controller, probeName, SLIDER));
         }
         return lags;
@@ -1004,10 +1638,37 @@
         }
     }
 
-    function validateTarget(layer, drivers, propertyIds, instanceId, time) {
+    var BUILTIN_POSE_CONFLICTS = [
+        { id: "position", label: "Move", keys: ["ADBE Transform Group/ADBE Position", "ADBE Transform Group/ADBE Position_0", "ADBE Transform Group/ADBE Position_1", "ADBE Transform Group/ADBE Position_2"] },
+        { id: "scale", label: "Scale", keys: ["ADBE Transform Group/ADBE Scale"] },
+        { id: "rotation", label: "Rotate", keys: ["ADBE Transform Group/ADBE Rotate Z"] },
+        { id: "opacity", label: "Opacity", keys: ["ADBE Transform Group/ADBE Opacity"] }
+    ];
+
+    function validatePoseLayer(comp, poseLayer, propertyIds) {
+        if (!poseLayer) throw refuse("Set a pose layer.");
+        var inComp = false;
+        try { inComp = poseLayer.containingComp.id === comp.id; } catch (compError) {}
+        if (!inComp) throw refuse("Set a pose layer.");
+        var scan = scanPoseLayer(poseLayer);
+        if (scan.sources.length === 0) throw refuse("The pose layer has no keyed properties.");
+        for (var c = 0; c < BUILTIN_POSE_CONFLICTS.length; c++) {
+            var conflict = BUILTIN_POSE_CONFLICTS[c];
+            if (arrayIndexOf(propertyIds, conflict.id) === -1) continue;
+            for (var s = 0; s < scan.sources.length; s++) {
+                if (arrayIndexOf(conflict.keys, scan.sources[s].key) !== -1) {
+                    throw refuse("Pose and " + conflict.label + " both change " + conflict.label + ".");
+                }
+            }
+        }
+        return scan;
+    }
+
+    function validateTarget(layer, drivers, propertyIds, instanceId, time, poseLayer) {
         if (layer.locked) throw refuse(layer.name + " is locked.");
         if (isCameraOrLight(layer)) throw refuse(layer.name + " can't be a target.");
         if (layerInArray(drivers, layer)) throw refuse(layer.name + " is a driver and a target.");
+        if (poseLayer && sameLayer(layer, poseLayer)) throw refuse("The pose layer can't be a target.");
         var existingId = layerRigId(layer);
         if (existingId && existingId !== instanceId) throw refuse(layer.name + " belongs to another reaction.");
         if (layerHasConflictingOwnedExpression(layer, instanceId)) throw refuse(layer.name + " has a damaged reaction.");
@@ -1018,14 +1679,19 @@
         var link = data && data.link ? findEffect(layer, data.link, LAYER_CONTROL) : null;
         if (!link && !canAdd) throw refuse(layer.name + " can't hold the ProxRig link.");
         for (var i = 0; i < propertyIds.length; i++) {
-            var label = propertyDef(propertyIds[i]).label;
+            var definition = propertyDef(propertyIds[i]);
+            if (!definition) continue;
+            var label = definition.label;
             var property = targetProperty(layer, propertyIds[i]);
             if (!property || !property.canSetExpression) throw refuse(layer.name + " can't react with " + label + ".");
             if (propertyIds[i] === "position" && property.dimensionsSeparated) {
                 throw refuse(layer.name + " has separated Position.");
             }
             var expression = String(property.expression || "");
-            if (expression && !expressionOwnedBy(expression, instanceId, propertyIds[i])) {
+            var owner = expression ? expressionOwner(expression) : null;
+            var ownedBySameRigPose = !!owner && owner[0] === instanceId && owner[1].indexOf("pose:") === 0;
+            if (expression && !expressionOwnedBy(expression, instanceId, propertyIds[i]) &&
+                    !ownedBySameRigPose && !isShareableNewExpression(expression)) {
                 throw refuse(layer.name + " has a " + label + " expression.");
             }
         }
@@ -1034,14 +1700,17 @@
         }
     }
 
-    function propertySnapshot(layer, id) {
-        var property = targetProperty(layer, id);
+    function snapshotProperty(property) {
         if (!property) return null;
         return {
             property: property,
             expression: String(property.expression || ""),
             enabled: property.expressionEnabled
         };
+    }
+
+    function propertySnapshot(layer, id) {
+        return snapshotProperty(targetProperty(layer, id));
     }
 
     function restorePropertySnapshot(snapshot) {
@@ -1061,21 +1730,103 @@
         }
     }
 
+    function clearOwnedPoseExpressions(layer, instanceId) {
+        forEachOwnedExpression(layer, instanceId, function (property, kind) {
+            if (kind.indexOf("pose:") === 0) {
+                property.expression = rigStackWithout(property.expression, "ProxRig");
+            }
+        });
+    }
+
+    function applyPoseReactions(layer, poseTargets, poseSources, instanceId, linkName, propertyIds, driverCount, target, skipped) {
+        var applied = 0;
+        var hasMove = arrayIndexOf(propertyIds, "position") !== -1;
+        for (var t = 0; t < poseTargets.length; t++) {
+            var poseTarget = poseTargets[t];
+            var property = propertyAtPath(layer, poseTarget.path);
+            if (!property) continue;
+            var snap = snapshotProperty(property);
+            var parts = [];
+            for (var p = 0; p < poseTarget.parts.length; p++) {
+                var part = poseTarget.parts[p];
+                var source = poseSources[part.source];
+                parts.push({
+                    accessor: source.accessor,
+                    kind: source.kind,
+                    src: part.src,
+                    dst: part.dst
+                });
+            }
+            var isPos = poseTarget.path.length === 2 &&
+                poseTarget.path[0] === "ADBE Transform Group" && poseTarget.path[1] === "ADBE Position";
+            var sepMatch = poseTarget.path.length === 2 && poseTarget.path[0] === "ADBE Transform Group" ?
+                /^ADBE Position_([012])$/.exec(poseTarget.path[1]) : null;
+            var expr = buildPoseExpression({
+                instanceId: instanceId,
+                kind: "pose:" + t,
+                linkName: linkName,
+                hasMove: hasMove,
+                isPosition: isPos,
+                separatedAxis: sepMatch ? parseInt(sepMatch[1], 10) : -1,
+                driverCount: driverCount,
+                offset: target.offset,
+                lag: target.lag,
+                seed: target.seed,
+                parts: parts,
+                existingExpression: snap.expression
+            });
+            try {
+                setAndValidateExpression(property, expr);
+                applied++;
+            } catch (error) {
+                restorePropertySnapshot(snap);
+                skipped.push(layer.name + SEPARATOR + poseTarget.label + ": expression error.");
+            }
+        }
+        return applied;
+    }
+
     // ========== CREATE / UPDATE ==========
 
-    function createRig(comp, drivers, targets, propertyIds) {
+    function createRig(comp, drivers, targets, propertyIds, poseLayer) {
         validateDrivers(comp, drivers);
         if (!targets || targets.length === 0) throw refuse("Select targets.");
         if (!propertyIds || propertyIds.length === 0) throw refuse("Choose at least one reaction.");
+        var hasPose = arrayIndexOf(propertyIds, "pose") !== -1;
+        var poseScan = hasPose ? validatePoseLayer(comp, poseLayer, propertyIds) : null;
+        var poseSources = poseScan ? poseScan.sources : [];
+        var skipped = poseScan ? [].concat(poseScan.skipped) : [];
         var instanceId = newInstanceId(comp);
         var i;
         var p;
-        for (i = 0; i < targets.length; i++) validateTarget(targets[i], drivers, propertyIds, instanceId, comp.time);
+        for (i = 0; i < targets.length; i++) {
+            validateTarget(targets[i], drivers, propertyIds, instanceId, comp.time, hasPose ? poseLayer : null);
+        }
+        var matchedPose = [];
+        var totalPoseMatches = 0;
+        if (hasPose) {
+            for (i = 0; i < targets.length; i++) {
+                var match = matchFollower(targets[i], poseSources, instanceId);
+                matchedPose.push(match.targets);
+                totalPoseMatches += match.targets.length;
+                skipped = skipped.concat(match.skipped);
+            }
+            if (propertyIds.length === 1 && totalPoseMatches === 0) {
+                throw refuse("No matching pose properties on targets.");
+            }
+        }
         var snapshots = [];
         var originalComments = [];
         for (i = 0; i < targets.length; i++) {
             originalComments.push({ layer: targets[i], comment: String(targets[i].comment || "") });
-            for (p = 0; p < propertyIds.length; p++) snapshots.push(propertySnapshot(targets[i], propertyIds[p]));
+            for (p = 0; p < propertyIds.length; p++) {
+                if (propertyIds[p] !== "pose") snapshots.push(propertySnapshot(targets[i], propertyIds[p]));
+            }
+            if (hasPose) {
+                for (var t = 0; t < matchedPose[i].length; t++) {
+                    snapshots.push(snapshotProperty(propertyAtPath(targets[i], matchedPose[i][t].path)));
+                }
+            }
         }
         var controller = null;
         var addedLinks = [];
@@ -1085,7 +1836,7 @@
                 controller.name = uniqueLayerName(comp, CONTROL_NAME);
                 controller.guideLayer = true;
                 controller.comment = buildRigLine({ id: instanceId, role: "controller", props: propertyIds });
-                ensureControllerEffects(controller, drivers, propertyIds, null);
+                ensureControllerEffects(controller, drivers, propertyIds, null, poseLayer);
                 var offsets = [];
                 var links = [];
                 for (i = 0; i < targets.length; i++) {
@@ -1096,8 +1847,14 @@
                 for (i = 0; i < targets.length; i++) {
                     var target = { offset: offsets[i], lag: lags[i], seed: newSeed() };
                     for (p = 0; p < propertyIds.length; p++) {
-                        applyReaction(targetProperty(targets[i], propertyIds[p]), propertyIds[p],
-                            instanceId, links[i], propertyIds, drivers.length, target);
+                        if (propertyIds[p] !== "pose") {
+                            applyReaction(targetProperty(targets[i], propertyIds[p]), propertyIds[p],
+                                instanceId, links[i], propertyIds, drivers.length, target);
+                        }
+                    }
+                    if (hasPose) {
+                        applyPoseReactions(targets[i], matchedPose[i], poseSources, instanceId,
+                            links[i], propertyIds, drivers.length, target, skipped);
                     }
                     writeTargetData(targets[i], instanceId, links[i], propertyIds, target);
                     faultPoint("create");
@@ -1115,7 +1872,7 @@
                 throw error;
             }
         });
-        return { id: instanceId, controller: controller, count: targets.length };
+        return { id: instanceId, controller: controller, count: targets.length, skipped: skipped };
     }
 
     function writeTargetData(layer, instanceId, linkName, propertyIds, target) {
@@ -1132,7 +1889,7 @@
 
     // Rebuilds one rig with `drivers` and `propertyIds`. `additions` are new
     // target layers joining the rig; existing targets keep their seed.
-    function updateRig(comp, instanceId, drivers, propertyIds, additions) {
+    function updateRig(comp, instanceId, drivers, propertyIds, additions, poseLayer) {
         var controllers = findControllers(comp, instanceId);
         if (controllers.length > 1) throw refuse("This reaction has duplicate guides. Use Remove.");
         if (controllers.length === 0) throw refuse("The guide is missing. Use Remove.");
@@ -1147,25 +1904,55 @@
         validateDriverControls(controller);
         validateUpdateControlIdentity(controller, members, instanceId);
         if (!propertyIds || propertyIds.length === 0) throw refuse("Choose at least one reaction.");
+        var hasPose = arrayIndexOf(propertyIds, "pose") !== -1;
+        var resolvedPose = hasPose ? (poseLayer || controllerPoseLayer(controller, comp)) : null;
+        var poseScan = hasPose ? validatePoseLayer(comp, resolvedPose, propertyIds) : null;
+        var poseSources = poseScan ? poseScan.sources : [];
+        var skipped = poseScan ? [].concat(poseScan.skipped) : [];
         var i;
         var p;
-        for (i = 0; i < members.length; i++) validateTarget(members[i], drivers, propertyIds, instanceId, comp.time);
+        for (i = 0; i < members.length; i++) {
+            validateTarget(members[i], drivers, propertyIds, instanceId, comp.time, resolvedPose);
+        }
+        var matchedPose = [];
+        var totalPoseMatches = 0;
+        if (hasPose) {
+            for (i = 0; i < members.length; i++) {
+                var match = matchFollower(members[i], poseSources, instanceId);
+                matchedPose.push(match.targets);
+                totalPoseMatches += match.targets.length;
+                skipped = skipped.concat(match.skipped);
+            }
+            if (propertyIds.length === 1 && totalPoseMatches === 0) {
+                throw refuse("No matching pose properties on targets.");
+            }
+        }
         var snapshots = [];
         var originalComments = [];
         var addedLinks = [];
         var addedControls = [];
         var controllerComment = String(controller.comment || "");
         var oldDriverControls = driverControlSnapshot(controller);
+        var oldPoseControl = findEffect(controller, POSE_NAME, LAYER_CONTROL);
+        var oldPoseValue = oldPoseControl ? oldPoseControl.property(1).value : null;
         var oldEffectOrder = effectOrderSnapshot(controller);
         for (i = 0; i < members.length; i++) {
             originalComments.push({ layer: members[i], comment: String(members[i].comment || "") });
             for (p = 0; p < PROPERTY_DEFS.length; p++) snapshots.push(propertySnapshot(members[i], PROPERTY_DEFS[p].id));
+            forEachOwnedExpression(members[i], instanceId, function (property, kind) {
+                if (kind.indexOf("pose:") === 0) snapshots.push(snapshotProperty(property));
+            });
+            if (hasPose) {
+                for (var t = 0; t < matchedPose[i].length; t++) {
+                    snapshots.push(snapshotProperty(propertyAtPath(members[i], matchedPose[i][t].path)));
+                }
+            }
         }
         withUndoGroup("Update ProxRig reaction", function () {
             var wasLocked = controller.locked;
             try {
                 if (wasLocked) controller.locked = false;
-                ensureControllerEffects(controller, drivers, propertyIds, addedControls);
+                ensureControllerEffects(controller, drivers, propertyIds, addedControls, resolvedPose);
                 var offsets = [];
                 var links = [];
                 var seeds = [];
@@ -1179,6 +1966,7 @@
                 var lags = measureLags(controller, members, offsets, drivers, comp.time);
                 for (i = 0; i < members.length; i++) {
                     var target = { offset: offsets[i], lag: lags[i], seed: seeds[i] };
+                    clearOwnedPoseExpressions(members[i], instanceId);
                     for (p = 0; p < PROPERTY_DEFS.length; p++) {
                         var id = PROPERTY_DEFS[p].id;
                         var property = targetProperty(members[i], id);
@@ -1186,8 +1974,12 @@
                         if (arrayIndexOf(propertyIds, id) !== -1) {
                             applyReaction(property, id, instanceId, links[i], propertyIds, drivers.length, target);
                         } else if (expressionOwnedBy(property.expression, instanceId, id)) {
-                            property.expression = "";
+                            property.expression = rigStackWithout(property.expression, "ProxRig");
                         }
+                    }
+                    if (hasPose) {
+                        applyPoseReactions(members[i], matchedPose[i], poseSources, instanceId,
+                            links[i], propertyIds, drivers.length, target, skipped);
                     }
                     writeTargetData(members[i], instanceId, links[i], propertyIds, target);
                     faultPoint("update");
@@ -1198,6 +1990,7 @@
                         removeEffect(findEffect(controller, PROPERTY_DEFS[p].effectName, PROPERTY_DEFS[p].effectMatchName));
                     }
                 }
+                if (!hasPose) removeEffect(findEffect(controller, POSE_NAME, LAYER_CONTROL));
                 selectLayers(comp, [controller]);
             } catch (error) {
                 for (var s = snapshots.length - 1; s >= 0; s--) restorePropertySnapshot(snapshots[s]);
@@ -1210,26 +2003,29 @@
                 }
                 for (a = 0; a < addedControls.length; a++) removeEffect(findEffect(controller, addedControls[a], null));
                 try { restoreDriverControls(controller, oldDriverControls); } catch (driverRestoreError) {}
+                if (oldPoseValue !== null) {
+                    try {
+                        var poseCtrl = findEffect(controller, POSE_NAME, LAYER_CONTROL);
+                        if (poseCtrl) poseCtrl.property(1).setValue(oldPoseValue);
+                    } catch (poseRestoreError) {}
+                }
                 try { restoreEffectOrder(controller, oldEffectOrder); } catch (orderRestoreError) {}
                 throw error;
             } finally {
                 try { controller.locked = wasLocked; } catch (lockError) {}
             }
         });
-        return { controller: controller, count: members.length, added: members.length - existingCount };
+        return { controller: controller, count: members.length, added: members.length - existingCount, skipped: skipped };
     }
 
     // ========== REMOVE ==========
 
     function clearOwnedExpressions(layer, instanceId) {
         var removed = 0;
-        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-            var property = targetProperty(layer, PROPERTY_DEFS[i].id);
-            if (property && expressionOwnedBy(property.expression, instanceId, PROPERTY_DEFS[i].id)) {
-                property.expression = "";
-                removed++;
-            }
-        }
+        forEachOwnedExpression(layer, instanceId, function (property) {
+            property.expression = rigStackWithout(property.expression, "ProxRig");
+            removed++;
+        });
         return removed;
     }
 
@@ -1402,9 +2198,20 @@
         return times;
     }
 
+    function posePropertyTolerance(property) {
+        try {
+            if (property.propertyValueType === PropertyValueType.COLOR) return 0.005;
+            if (property.matchName === "ADBE Time Remapping") return 0.002;
+        } catch (error) {}
+        return 0.05;
+    }
+
     function bakeCandidate(property, id, times) {
+        var definition = propertyDef(id);
+        var label = definition ? definition.label : (property.name || "Pose");
+        var tolerance = definition ? definition.tolerance : posePropertyTolerance(property);
         if (propertyHasKeyInRange(property, times[0], times[times.length - 1])) {
-            throw refuse(propertyDef(id).label + " has keys in the work area.");
+            throw refuse(label + " has keys in the work area.");
         }
         var values = [];
         for (var i = 0; i < times.length; i++) values.push(copyValue(property.valueAtTime(times[i], false)));
@@ -1412,7 +2219,7 @@
             property: property,
             times: times,
             values: values,
-            tolerance: propertyDef(id).tolerance,
+            tolerance: tolerance,
             expression: String(property.expression || ""),
             expressionEnabled: property.expressionEnabled,
             originalValue: copyValue(property.valueAtTime(times[0], true)),
@@ -1493,12 +2300,12 @@
         var members = findRigMembers(comp, instanceId);
         var plans = [];
         for (var i = 0; i < members.length; i++) {
-            for (var p = 0; p < PROPERTY_DEFS.length; p++) {
-                var property = targetProperty(members[i], PROPERTY_DEFS[p].id);
-                if (property && expressionOwnedBy(property.expression, instanceId, PROPERTY_DEFS[p].id)) {
-                    plans.push(bakeCandidate(property, PROPERTY_DEFS[p].id, times));
+            forEachOwnedExpression(members[i], instanceId, function (property, kind) {
+                if (hasAutoCarouselBlock(property.expression)) {
+                    throw refuse("Bake the carousel first.");
                 }
-            }
+                plans.push(bakeCandidate(property, kind, times));
+            });
         }
         if (plans.length === 0) throw refuse("No live reactions found.");
         return plans;
@@ -1582,9 +2389,15 @@
             if (effectMatchCount(controller, OPTION_DEFS[i].name, null) > 1) return false;
         }
         for (p = 0; p < propertyIds.length; p++) {
-            var definition = propertyDef(propertyIds[p]);
-            if (effectMatchCount(controller, definition.effectName, definition.effectMatchName) !== 1) return false;
+            if (propertyIds[p] === "pose") {
+                var poseControl = findUniqueEffect(controller, POSE_NAME, LAYER_CONTROL);
+                if (!poseControl || effectIsAnimated(poseControl)) return false;
+            } else {
+                var definition = propertyDef(propertyIds[p]);
+                if (effectMatchCount(controller, definition.effectName, definition.effectMatchName) !== 1) return false;
+            }
         }
+        var hasPose = arrayIndexOf(propertyIds, "pose") !== -1;
         for (i = 0; i < members.length; i++) {
             var data = parseRigLine(members[i].comment);
             if (!data || data.id !== instanceId || data.role !== "target" ||
@@ -1596,6 +2409,13 @@
                 var expected = arrayIndexOf(propertyIds, PROPERTY_DEFS[p].id) !== -1;
                 var owned = property && expressionOwnedBy(property.expression, instanceId, PROPERTY_DEFS[p].id);
                 if (expected !== !!owned) return false;
+            }
+            if (!hasPose) {
+                var unexpectedPose = false;
+                forEachOwnedExpression(members[i], instanceId, function (prop, kind) {
+                    if (kind.indexOf("pose:") === 0) unexpectedPose = true;
+                });
+                if (unexpectedPose) return false;
             }
         }
         return true;
@@ -1611,10 +2431,19 @@
         win.margins = 8;
         win.spacing = 6;
 
-        var setDriversButton = win.add("button", undefined, "Set drivers");
+        var setupRow = win.add("group");
+        setupRow.orientation = "row";
+        setupRow.alignChildren = ["fill", "center"];
+        setupRow.alignment = ["fill", "top"];
+        setupRow.spacing = 6;
+        var setDriversButton = setupRow.add("button", undefined, "Set drivers");
+        var setPoseButton = setupRow.add("button", undefined, "Set pose");
+        setDriversButton.alignment = ["fill", "center"];
+        setPoseButton.alignment = ["fill", "center"];
         setDriversButton.helpTip = "Stores the selected layers as drivers.";
+        setPoseButton.helpTip = "Stores the selected layer as the pose layer.";
 
-        // Two columns (Move/Rotate, Scale/Opacity) so the checkboxes align.
+        // Two columns (Move/Rotate/Pose, Scale/Opacity) so the checkboxes align.
         var reactionGroup = win.add("group");
         reactionGroup.orientation = "row";
         reactionGroup.alignChildren = ["left", "top"];
@@ -1632,6 +2461,9 @@
             check.helpTip = PROPERTY_DEFS[p].helpTip;
             propertyChecks.push(check);
         }
+        var poseCheck = reactionColumns[0].add("checkbox", undefined, POSE_NAME);
+        poseCheck.value = false;
+        poseCheck.helpTip = "Moves targets toward the pose layer's keyed properties.";
 
         var applyButton = win.add("button", undefined, "Create");
         var secondaryRow = win.add("group");
@@ -1650,10 +2482,11 @@
         var status = win.add("statictext", undefined, "");
         status.alignment = ["fill", "top"];
 
-        // Drivers change only through Set drivers. `driversPending` marks
-        // drivers set since the last Create or Update.
+        // Drivers and pose change only through Set drivers / Set pose.
         var storedDrivers = [];
         var driversPending = false;
+        var storedPose = null;
+        var posePending = false;
         var storedCompId = "";
         var contextSignature = "";
 
@@ -1703,7 +2536,22 @@
             for (var i = 0; i < propertyChecks.length; i++) {
                 if (propertyChecks[i].value) ids.push(PROPERTY_DEFS[i].id);
             }
+            if (poseCheck.value) ids.push("pose");
             return ids;
+        }
+
+        function validStoredPose(comp) {
+            if (!storedPose) return null;
+            try {
+                if (storedPose.containingComp.id === comp.id) return storedPose;
+            } catch (error) {}
+            return null;
+        }
+
+        function requiredStoredPose(comp) {
+            var pose = validStoredPose(comp);
+            if (!pose) throw refuse("Set a pose layer.");
+            return pose;
         }
 
         function validStoredDrivers(comp) {
@@ -1734,7 +2582,8 @@
         // Cheap signature of what the panel shows, so a refresh that changes
         // nothing does not re-sync the checkboxes over the user's click.
         function contextKey(comp, layers) {
-            var key = String(comp.id) + ":";
+            var pose = validStoredPose(comp);
+            var key = String(comp.id) + ":p=" + (pose ? pose.index + "," + pose.name : "0") + ":";
             for (var i = 0; i < layers.length; i++) key += layers[i].index + "," + layerRigId(layers[i]) + ";";
             var ids = selectionRigIds(layers);
             if (ids.length === 1) {
@@ -1746,6 +2595,8 @@
                         var driver = layerFromControl(effects[i], comp);
                         key += ":d" + (i + 1) + "=" + (driver ? driver.index : 0);
                     }
+                    var rigPose = controllerPoseLayer(controller, comp);
+                    key += ":rp=" + (rigPose ? rigPose.index : 0);
                 }
             }
             return key;
@@ -1756,6 +2607,7 @@
             for (var i = 0; i < PROPERTY_DEFS.length; i++) {
                 propertyChecks[i].value = arrayIndexOf(ids, PROPERTY_DEFS[i].id) !== -1;
             }
+            poseCheck.value = arrayIndexOf(ids, "pose") !== -1;
         }
 
         // Selected layers outside any reaction join the selected rig on Update.
@@ -1789,8 +2641,11 @@
             var rigDrivers = controllerDrivers(controller, comp);
             var driverCount = driverEffects(controller).length;
             var members = findRigMembers(comp, instanceId);
+            var rigPose = posePending ? validStoredPose(comp) : controllerPoseLayer(controller, comp);
+            var poseText = rigPose ? " Pose: " + rigPose.name + "." : "";
+            var poseDetail = rigPose ? " Pose layer: " + rigPose.name + "." : "";
             var details = "Targets: " + layerNames(members) + ". Drivers: " +
-                (rigDrivers.length > 0 ? layerNames(rigDrivers) : "none linked") + ".";
+                (rigDrivers.length > 0 ? layerNames(rigDrivers) : "none linked") + "." + poseDetail;
             if (!driversPending && rigDrivers.length !== driverCount) {
                 setStatus("A driver is missing.", details + " Re-point the Driver control, or set drivers and Update.");
                 return;
@@ -1806,8 +2661,8 @@
                 changes.push("adds " + countText(additions.length, "target"));
                 details += " Update adds " + layerNames(additions) + ".";
             }
-            setStatus(changes.length > 0 ? "Update " + changes.join(", ") + "." :
-                countText(driverCount, "driver") + " \u00b7 " + countText(members.length, "target") + ".", details);
+            setStatus((changes.length > 0 ? "Update " + changes.join(", ") + "." :
+                countText(driverCount, "driver") + " \u00b7 " + countText(members.length, "target") + ".") + poseText, details);
         }
 
         function showNew(comp) {
@@ -1815,14 +2670,18 @@
             setSecondaryState(false);
             var drivers = validStoredDrivers(comp);
             var targets = selectedTargets(comp, drivers);
+            var pose = validStoredPose(comp);
+            var poseText = pose ? " Pose: " + pose.name + "." : "";
+            var poseDetail = pose ? " Pose layer: " + pose.name + "." : "";
             if (drivers.length === 0) {
-                setStatus("Select drivers.", "Select one or more layers, then click Set drivers.");
+                setStatus("Select drivers." + poseText,
+                    "Select one or more layers, then click Set drivers." + poseDetail);
             } else if (targets.length === 0) {
-                setStatus(countText(drivers.length, "driver") + " set.",
-                    "Drivers: " + layerNames(drivers) + ". Select the target layers next.");
+                setStatus(countText(drivers.length, "driver") + " set." + poseText,
+                    "Drivers: " + layerNames(drivers) + "." + poseDetail + " Select the target layers next.");
             } else {
-                setStatus(countText(drivers.length, "driver") + " \u00b7 " + countText(targets.length, "target") + " ready.",
-                    "Drivers: " + layerNames(drivers) + ". Targets: " + layerNames(targets) + ".");
+                setStatus(countText(drivers.length, "driver") + " \u00b7 " + countText(targets.length, "target") + " ready." + poseText,
+                    "Drivers: " + layerNames(drivers) + ". Targets: " + layerNames(targets) + "." + poseDetail);
             }
         }
 
@@ -1839,6 +2698,8 @@
             if (storedCompId !== compId) {
                 storedDrivers = [];
                 driversPending = false;
+                storedPose = null;
+                posePending = false;
                 storedCompId = compId;
             }
             var layers = selectedLayersCopy(comp);
@@ -1900,6 +2761,19 @@
             });
         };
 
+        setPoseButton.onClick = function () {
+            runAction(function (comp) {
+                var selected = selectedLayersCopy(comp);
+                if (selected.length !== 1) throw refuse("Select one pose layer.");
+                var data = parseRigLine(selected[0].comment);
+                if (data && data.role === "controller") throw refuse("A ProxRig guide can't be a pose layer.");
+                storedPose = selected[0];
+                posePending = true;
+                poseCheck.value = true;
+                return null;
+            });
+        };
+
         applyButton.onClick = function () {
             var clickedLabel = labelAtMousedown;
             labelAtMousedown = null;
@@ -1912,7 +2786,9 @@
                     throw refuse("Selection changed. Click " + expected + " to continue.");
                 }
                 var ids = selectedPropertyIds();
+                var hasPose = arrayIndexOf(ids, "pose") !== -1;
                 var result;
+                var skippedNote = "";
                 if (context.mode === "rig") {
                     if (!rigStructureIsComplete(comp, context.id)) throw refuse("Damaged reaction selected.");
                     var controller = findController(comp, context.id);
@@ -1923,19 +2799,29 @@
                         drivers = controllerDrivers(controller, comp);
                         if (drivers.length !== driverEffects(controller).length) throw refuse("A driver is missing.");
                     }
-                    result = updateRig(comp, context.id, drivers, ids, rigAdditions(selectedLayersCopy(comp), drivers));
+                    var updatePose = hasPose ? (posePending ? requiredStoredPose(comp) :
+                        (controllerPoseLayer(controller, comp) || validStoredPose(comp))) : null;
+                    result = updateRig(comp, context.id, drivers, ids,
+                        rigAdditions(selectedLayersCopy(comp), drivers), updatePose);
                     driversPending = false;
+                    posePending = false;
+                    skippedNote = result.skipped && result.skipped.length > 0 ?
+                        " Skipped: " + result.skipped.join(" ") : "";
                     return ["Reaction updated.", countText(result.count, "target") + " updated with " +
                         countText(drivers.length, "driver") + "." +
-                        (result.added > 0 ? " " + countText(result.added, "target") + " added." : "")];
+                        (result.added > 0 ? " " + countText(result.added, "target") + " added." : "") + skippedNote];
                 }
                 if (context.mode === "old") throw refuse("Old reaction found.");
                 if (context.mode === "mixed") throw refuse("Mixed reactions selected.");
                 var createDrivers = requiredStoredDrivers(comp);
-                result = createRig(comp, createDrivers, selectedTargets(comp, createDrivers), ids);
+                var createPose = hasPose ? requiredStoredPose(comp) : null;
+                result = createRig(comp, createDrivers, selectedTargets(comp, createDrivers), ids, createPose);
                 driversPending = false;
+                posePending = false;
+                skippedNote = result.skipped && result.skipped.length > 0 ?
+                    " Skipped: " + result.skipped.join(" ") : "";
                 return ["Reaction created.", countText(result.count, "target") + " connected to " +
-                    countText(createDrivers.length, "driver") + "."];
+                    countText(createDrivers.length, "driver") + "." + skippedNote];
             });
         };
 
@@ -1993,7 +2879,9 @@
         return {
             win: win,
             setDriversButton: setDriversButton,
+            setPoseButton: setPoseButton,
             propertyChecks: propertyChecks,
+            poseCheck: poseCheck,
             applyButton: applyButton,
             secondaryRow: secondaryRow,
             bakeButton: bakeButton,
@@ -2022,14 +2910,25 @@
             selectionContext: selectionContext,
             rigStructureIsComplete: rigStructureIsComplete,
             controllerDrivers: controllerDrivers,
+            controllerPoseLayer: controllerPoseLayer,
             targetProperty: targetProperty,
             findEffect: findEffect,
             workAreaTimes: workAreaTimes,
             bakePlansForRig: bakePlansForRig,
             reducedSampleIndexes: reducedSampleIndexes,
             buildExpression: buildExpression,
+            buildPoseExpression: buildPoseExpression,
             expressionOwnedBy: expressionOwnedBy,
             expressionIsOurs: expressionIsOurs,
+            rigStackParse: rigStackParse,
+            rigStackBuild: rigStackBuild,
+            rigStackWithout: rigStackWithout,
+            rigStackWith: rigStackWith,
+            scanPoseLayer: scanPoseLayer,
+            matchFollower: matchFollower,
+            validatePoseLayer: validatePoseLayer,
+            validateTarget: validateTarget,
+            layerHasConflictingOwnedExpression: layerHasConflictingOwnedExpression,
             withUndoGroup: withUndoGroup,
             setFault: function (name) { testFault = name || ""; }
         };

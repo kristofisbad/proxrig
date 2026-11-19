@@ -2,9 +2,9 @@
 
 Current product contract. Git history holds how it got here.
 
-**Status:** v9 implemented; v10 (below) is being built. Last host run: 2026-10-04, After Effects 26.5,
-63 of 63 self-test cases passed after the never-disabled buttons fix (narrow
-and wide panel screenshots last checked 2026-09-29).
+**Status:** v10 implemented (Pose and the ProxRig side of the shared
+stack). Last host run: 2026-11-19, After Effects 27.0, 71 of 71 self-test
+cases passed; narrow and wide panel screenshots checked the same day.
 
 ## What it does
 
@@ -123,14 +123,15 @@ AE's expression engine is slow at math, so expressions stay lean:
 reactions read Position instead of calling `thisLayer.toWorld` (which also
 evaluated the other reactions), and the Move inversion exits early out of
 reach and tries the nearest driver first. `tests/ProxRig-Bench.jsx` times
-script-side evaluation of 100 targets × 3 drivers; on 2026-09-29 (AE 26.5,
-JavaScript engine) all four reactions took 430 ms per frame (Move alone 84,
-the other three 440, all options on 511). Script timing re-evaluates Position
+script-side evaluation of 100 targets × 3 drivers; on 2026-11-19 (AE 27.0,
+JavaScript engine, v10 RigStack form) all four reactions took 418 ms per
+frame (Move alone 83, the other three 450, all options on 530). Pose is not
+benched yet. Script timing re-evaluates Position
 for each reading reaction, so it overstates render cost. Neither the render
 queue nor `saveFrameToPng` could be timed from a script in AE 26.5. Large
 rigs preview slowly; Bake before final renders.
 
-## v10 (planned, building)
+## v10
 
 v10 adds a **Pose** reaction built on Cascade's property engine and makes
 ProxRig expressions shareable with AutoCarousel (see "Sharing with
@@ -170,8 +171,8 @@ found.`, and are never changed.
   Time Remap from the start to the end of a precomp animation and each
   target precomp plays that far into its own animation as the driver comes
   close. Targets without Time Remap enabled skip it (reported).
-- Expressions read `rest` and `full` live with `keyValue(1)` and
-  `keyValue(numKeys)`, so editing the pose keys updates every target.
+- Expressions read `rest` and `full` live with `key(1).value` and
+  `key(numKeys).value`, so editing the pose keys updates every target.
 - Pose shares the strength, Range, Inner Range, Delay, Variation, and
   Combine of the other reactions. A pose property that a checked built-in
   reaction also writes (Position with Move, Scale with Scale, Z Rotation
@@ -194,8 +195,8 @@ found.`, and are never changed.
   `Old reaction found.`
 - New status texts: `Pose: <layer name>.` (in the context line after the
   driver count when a pose is set), `Set a pose layer.`,
-  `The pose layer has no keyed properties.`, `Pose and <X> both change <X>.`,
-  `Bake the carousel first.`
+  `The pose layer has no keyed properties.`, `The pose layer can't be a target.`,
+  `Pose and <X> both change <X>.`, `Bake the carousel first.`
 
 ### Tests (v10)
 
@@ -208,7 +209,7 @@ found.`, and are never changed.
   property; Bake and Remove of Pose; RigStack with a synthetic AutoCarousel
   block (create in both orders, remove either, Bake refusal); the panel
   with `Set pose` at narrow and wide widths (screenshots).
-- Bench: reruns with Pose on two properties; record the numbers here.
+- Bench: still to add a run with Pose on two properties (open).
 
 ## Sharing with AutoCarousel (planned, not built)
 
@@ -283,7 +284,7 @@ them react as they pass it. This contract is identical in both repositories'
   refused actions, plus source guards (ES3 syntax, no polling, no Null or
   Solid helpers, ASCII-only ExtendScript, no visible version numbers).
 - `tests/ProxRig-SelfTest.jsx` runs unattended through the `AE_SELFTEST`
-  runner (63 cases). It covers the core API across layer kinds, frame rates,
+  runner (71 cases). It covers the core API across layer kinds, frame rates,
   inputs, options, adding and partially removing targets, repeat and cleanup,
   and forced mid-operation failures in Create, Update, and Bake. It also
   builds the real panel, drives it with `notify`, and captures narrow and

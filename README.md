@@ -1,7 +1,8 @@
 # ProxRig
 
-Makes layers react to nearby drivers with Move, Scale, Rotate, or Opacity.
-Scale is enabled by default, and the reaction uses a fixed ease-out falloff.
+Makes layers react to nearby drivers with Move, Scale, Rotate, Opacity, or a
+**Pose** you animate yourself. Scale is enabled by default, and the reaction
+uses a fixed ease-out falloff.
 
 ## Quick start
 
@@ -12,6 +13,27 @@ Scale is enabled by default, and the reaction uses a fixed ease-out falloff.
 
 The drivers stay set until you click **Set drivers** again, so you can create
 more reactions with the same drivers.
+
+## Pose
+
+Pose reacts with any property you can keyframe: a shape's Roundness, a Tint
+amount, a color, a precomp's Time Remap, and so on.
+
+1. On one layer, the pose layer, key the properties from rest (first key) to
+   full reaction (last key). You can hide that layer; ProxRig never changes it.
+2. Select it and click **Set pose**, which also checks **Pose**.
+3. Set drivers, select the targets, and click **Create**.
+
+Each target moves from its own value toward the pose as a driver comes close.
+Sizes and opacities scale with the pose, other numbers and positions shift by
+the pose's change, colors blend, and dropdowns and checkboxes switch halfway.
+Key Time Remap on a precomp pose layer to make each target precomp play its
+animation as the driver passes (enable Time Remap on the targets too). A
+property a target doesn't have, or one that already has an expression, is
+skipped and listed in the status tooltip. Edit the pose keys any time; point
+the guide's **Pose** control at another layer to swap poses live, and click
+Update after keying a new property. Pose can't change a property that a
+checked Move, Scale, Rotate, or Opacity already changes.
 
 ## Guide controls
 
@@ -26,6 +48,7 @@ more reactions with the same drivers.
   driver counts.
 - **Move**, **Scale**, **Rotate**, **Opacity**: how strongly each checked
   reaction responds. Negative amounts push away (Move) or fade out (Opacity).
+- **Pose**: the pose layer (only with Pose).
 - **Driver 1**, **Driver 2**, …: the drivers. You can point one at a different
   layer directly.
 
@@ -59,4 +82,6 @@ Large reactions (hundreds of targets) preview slowly, especially with Move
 on. Bake them before final renders. Cameras and lights can't be drivers or
 targets. Visible 2D centers ignore Glow, Blur, and other effect halos.
 Reactions made by older ProxRig versions show **Old reaction found.** and are
-left untouched.
+left untouched. ProxRig can share layers with AutoCarousel once AutoCarousel's
+matching update ships; until then a carousel's cards refuse a reaction on the
+same property.
