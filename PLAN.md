@@ -130,6 +130,64 @@ for each reading reaction, so it overstates render cost. Neither the render
 queue nor `saveFrameToPng` could be timed from a script in AE 26.5. Large
 rigs preview slowly; Bake before final renders.
 
+## Sharing with AutoCarousel (planned, not built)
+
+AutoCarousel v11 and ProxRig v10 can rig the same card layers, so a carousel
+lays the cards out and a ProxRig driver (a cursor, a null, any layer) makes
+them react as they pass it. This contract is identical in both repositories'
+`PLAN.md`; change it in both or neither. Cascade is not part of it.
+
+- **One shared expression per property.** A property either tool needs that
+  the other already owns gets one combined expression made of blocks, always
+  in this order whatever was applied first:
+
+  ```
+  // RigStack:v1
+  var rigStackValue = value;
+  // AutoCarousel:v11:id=<rig> begin
+  rigStackValue = (function (value) { ...layout...; return result; })(rigStackValue);
+  // AutoCarousel:v11 end
+  // ProxRig:v10:<id>:<kind> begin
+  rigStackValue = (function (value) { ...react(value)... })(rigStackValue);
+  // ProxRig:v10 end
+  rigStackValue;
+  ```
+
+  Each block is the tool's own expression wrapped in a function whose
+  `value` parameter is the previous block's result, so neither tool's math
+  changes and their variable names cannot collide. A property owned by one
+  tool alone keeps that tool's plain v11/v10 expression; the stack is only
+  written when both are present.
+- **Order is fixed:** AutoCarousel (layout) first, ProxRig (reaction) second.
+  ProxRig's Scale, Rotate, and Opacity reactions build on the carousel's
+  values, and its Move pulls from the carousel position. ProxRig measures
+  distance from evaluated Position, which already includes the carousel.
+- **Each tool edits only its own block.** It adds, rewrites, or removes its
+  block by exact begin/end markers and never touches the other's. Removing
+  the last block leaves no expression; removing one of two leaves the other
+  as that tool's plain expression.
+- **Refusals change only for the partner:** a property holding a `RigStack:v1`
+  expression or the partner's current plain expression is shareable. Any
+  other expression, and any older AutoCarousel (v2-v10) or ProxRig (v9 and
+  earlier) expression, is still refused as user content and never changed.
+  Older versions of either tool see the stack as foreign and refuse it.
+- **Bake:** AutoCarousel Bake samples only its own block (it evaluates the
+  stack without the ProxRig block), writes keys, removes its block, and keeps
+  ProxRig's block, which then reacts to the keys. ProxRig Bake refuses while
+  an AutoCarousel block is present: `Bake the carousel first.`
+- **ProxRig Delay** measures its lag with the carousel block on. On cards
+  that keep moving the lag is a snapshot; the panel notes this, and it is a
+  known limit.
+- **Overlaps on one card:** 3D AutoCarousel turns cards through Orientation
+  and ProxRig Rotate writes Z Rotation, so those never stack. 2D Rotation,
+  Position, Scale, and Opacity stack.
+- **Tests (both repos):** a shared fixture of stacked expressions (both
+  apply orders, remove either, re-apply, Update of either side, foreign and
+  older-version expressions refused) in each Node smoke test; the AE
+  self-tests build both rigs on one comp and check evaluated values against
+  carousel-only plus reaction-only math; ProxRig's bench reruns on
+  carousel-driven targets.
+
 ## Tests
 
 - `tests/proxrig_smoke.js` loads the script's test API in Node. It covers
