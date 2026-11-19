@@ -2,7 +2,7 @@
 
 Current product contract. Git history holds how it got here.
 
-**Status:** implemented. Last host run: 2026-10-04, After Effects 26.5,
+**Status:** v9 implemented; v10 (below) is being built. Last host run: 2026-10-04, After Effects 26.5,
 63 of 63 self-test cases passed after the never-disabled buttons fix (narrow
 and wide panel screenshots last checked 2026-09-29).
 
@@ -130,6 +130,86 @@ for each reading reaction, so it overstates render cost. Neither the render
 queue nor `saveFrameToPng` could be timed from a script in AE 26.5. Large
 rigs preview slowly; Bake before final renders.
 
+## v10 (planned, building)
+
+v10 adds a **Pose** reaction built on Cascade's property engine and makes
+ProxRig expressions shareable with AutoCarousel (see "Sharing with
+AutoCarousel"). Everything in v9 above stays the behavior of v10 unless
+this section says otherwise. v9 rigs keep playing, show `Old reaction
+found.`, and are never changed.
+
+### Pose
+
+- The user keys any properties on one layer, the **pose layer**, from rest
+  (first key) to full reaction (last key). Targets move from their own value
+  toward the pose as the driver strength goes from 0 to 1. The pose layer
+  can be hidden; it is never changed and gets nothing.
+- Panel: a `Set pose` button next to `Set drivers` (same rules: only the
+  button changes it, it stays set after Create, a comp change clears it),
+  and a fifth checkbox, `Pose`. Pose needs a set pose layer with at least
+  one property that has two or more keys; otherwise Create refuses with
+  `Set a pose layer.` or `The pose layer has no keyed properties.`.
+- The guide gets a `Pose` Layer Control (after the amount controls, before
+  `Driver 1`), so the pose layer can be re-pointed live for matching
+  properties; a changed set of keyed properties needs Update.
+- Wired properties, target matching, and copy kinds come from Cascade
+  (`cascade/Cascade.jsx`): leaf properties with 2+ keys that can take an
+  expression; matching by the same name/match-name path, then the same
+  match name at the same sibling index, separated Position component-wise,
+  3D pose to 2D target uses X/Y. With `rest` the pose value at its first
+  key, `full` at its last key, and `s` the strength (after Variation):
+
+  | Kind (as Cascade classifies it) | Target value |
+  |---|---|
+  | proportional (Scale, Opacity, Fill/Stroke opacity, Rectangle/Ellipse Size) | `own × (1 + s × (full ÷ rest − 1))` per component; additive where `rest` is 0 |
+  | additive (Position, Rotation, Anchor, sliders, angles, points, Trim Paths, Roundness, Stroke Width, ...) | `own + s × (full − rest)` |
+  | color | `own + s × (full − own)` per channel |
+  | exact (dropdowns, all-Hold one-dimensional parameters) | `full` when `s ≥ 0.5`, else `own` |
+
+- Unlike Cascade, **Time Remap** is wired (additive): key the pose layer's
+  Time Remap from the start to the end of a precomp animation and each
+  target precomp plays that far into its own animation as the driver comes
+  close. Targets without Time Remap enabled skip it (reported).
+- Expressions read `rest` and `full` live with `keyValue(1)` and
+  `keyValue(numKeys)`, so editing the pose keys updates every target.
+- Pose shares the strength, Range, Inner Range, Delay, Variation, and
+  Combine of the other reactions. A pose property that a checked built-in
+  reaction also writes (Position with Move, Scale with Scale, Z Rotation
+  with Rotate, Opacity with Opacity) refuses Create: `Pose and Scale both
+  change Scale.`
+- A target property with no match, or with a foreign expression, is skipped
+  and reported in the tooltip; the rest of the rig is created (Cascade's
+  rule). A generated expression that AE reports as an error is removed and
+  reported as skipped.
+- Bake and Remove cover Pose properties like the built-in reactions.
+- The Cascade functions ProxRig needs are ported into one marked section of
+  `ProxRig.jsx` (`// Ported from cascade/Cascade.jsx <commit>`), adapted only
+  where ProxRig's structure needs it. The two files are maintained
+  separately.
+
+### Ownership and messages
+
+- `// ProxRig:v10:<id>:<kind>` (built-in) and `// ProxRig:v10:<id>:pose:<n>`
+  (Pose property n) headers, `ProxRig:v10;` metadata. v9 and older are
+  `Old reaction found.`
+- New status texts: `Pose: <layer name>.` (in the context line after the
+  driver count when a pose is set), `Set a pose layer.`,
+  `The pose layer has no keyed properties.`, `Pose and <X> both change <X>.`,
+  `Bake the carousel first.`
+
+### Tests (v10)
+
+- Node smoke: Pose math for every kind, matching (path, index fallback,
+  separated Position, 3D to 2D), Time Remap wiring, built-in/Pose conflict
+  refusal, v10 ownership, v9 refused as old, and the RigStack fixture
+  (shared contract) with a synthetic AutoCarousel block.
+- AE self-test: Pose on Roundness, Tint amount, Scale and Time Remap of
+  precomp targets; live re-point of `Pose`; Update after keying a new pose
+  property; Bake and Remove of Pose; RigStack with a synthetic AutoCarousel
+  block (create in both orders, remove either, Bake refusal); the panel
+  with `Set pose` at narrow and wide widths (screenshots).
+- Bench: reruns with Pose on two properties; record the numbers here.
+
 ## Sharing with AutoCarousel (planned, not built)
 
 AutoCarousel v11 and ProxRig v10 can rig the same card layers, so a carousel
@@ -153,11 +233,12 @@ them react as they pass it. This contract is identical in both repositories'
   rigStackValue;
   ```
 
-  Each block is the tool's own expression wrapped in a function whose
-  `value` parameter is the previous block's result, so neither tool's math
-  changes and their variable names cannot collide. A property owned by one
-  tool alone keeps that tool's plain v11/v10 expression; the stack is only
-  written when both are present.
+  Each block is the tool's own expression as a function body that ends in
+  `return` (with its own `try`/`catch` returning `value`), called with the
+  previous block's result as `value`, so neither tool's math changes and
+  their variable names cannot collide. **Both tools always write this form**,
+  even when they are alone on a property, so either tool can insert or
+  remove its own block by the markers without parsing the other's code.
 - **Order is fixed:** AutoCarousel (layout) first, ProxRig (reaction) second.
   ProxRig's Scale, Rotate, and Opacity reactions build on the carousel's
   values, and its Move pulls from the carousel position. ProxRig measures
@@ -165,9 +246,10 @@ them react as they pass it. This contract is identical in both repositories'
 - **Each tool edits only its own block.** It adds, rewrites, or removes its
   block by exact begin/end markers and never touches the other's. Removing
   the last block leaves no expression; removing one of two leaves the other
-  as that tool's plain expression.
+  alone in the stack.
 - **Refusals change only for the partner:** a property holding a `RigStack:v1`
-  expression or the partner's current plain expression is shareable. Any
+  expression whose blocks are all AutoCarousel v11 or ProxRig v10 is
+  shareable. Any
   other expression, and any older AutoCarousel (v2-v10) or ProxRig (v9 and
   earlier) expression, is still refused as user content and never changed.
   Older versions of either tool see the stack as foreign and refuse it.
