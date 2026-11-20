@@ -871,4 +871,230 @@ var acComp = { id: 9, numLayers: 1, layer: function () { return stackedMember; }
 assert(throwsRefusal(function () { api.bakePlansForRig(acComp, "pr_ac", [0, 1]); }, "Bake with AutoCarousel block") ===
     "Bake the carousel first.", "wrong refusal when AutoCarousel block is present");
 
+// ---------- Library mode (PROXRIG_LIBRARY) and createRigCore ----------
+
+var libUndo = { begin: 0, end: 0 };
+var libUiCalls = 0;
+var libHost = {
+    $: { global: {} },
+    app: {
+        beginUndoGroup: function () { libUndo.begin++; },
+        endUndoGroup: function () { libUndo.end++; }
+    },
+    Window: function () { libUiCalls++; throw new Error("Window should not be constructed in library mode"); },
+    alert: function () { libUiCalls++; throw new Error("alert should not be called in library mode"); },
+    confirm: function () { libUiCalls++; throw new Error("confirm should not be called in library mode"); }
+};
+var wrappedLibrarySource = "(function () {\nvar PROXRIG_LIBRARY = {};\n" + source + "\nreturn PROXRIG_LIBRARY;\n})();";
+var lib = vm.runInNewContext(wrappedLibrarySource, libHost, { filename: "ProxRig-Library.jsx" });
+assert(libUiCalls === 0, "library mode touched UI functions");
+assert(!libHost.$.global.__PROXRIG_TEST_API__, "library mode should not populate __PROXRIG_TEST_API__");
+assert(lib && lib.version === 10, "library mode did not export major version 10");
+assert(typeof lib.createRigCore === "function", "library mode did not export createRigCore");
+assert(typeof lib.findController === "function" && typeof lib.findControllers === "function" &&
+    typeof lib.findRigMembers === "function" && typeof lib.rigStructureIsComplete === "function" &&
+    typeof lib.selectionContext === "function" && typeof lib.layerRigId === "function" &&
+    typeof lib.parseRigLine === "function" && typeof lib.controllerDrivers === "function" &&
+    typeof lib.controllerPoseLayer === "function" && typeof lib.targetProperty === "function" &&
+    typeof lib.findEffect === "function" && typeof lib.expressionOwnedBy === "function" &&
+    typeof lib.expressionIsOurs === "function" && typeof lib.setFault === "function",
+    "library mode is missing read-only helpers");
+
+function makeStubEffectParade(layer) {
+    var items = [];
+    var parade = {
+        canAddProperty: function () { return true; },
+        addProperty: function (matchName) {
+            var val = 0;
+            var prop = {
+                value: 0,
+                expression: "",
+                expressionEnabled: false,
+                expressionError: "",
+                numKeys: 0,
+                setValue: function (v) { val = v; prop.value = v; },
+                valueAtTime: function () { return val; }
+            };
+            var eff = {
+                name: "",
+                matchName: matchName,
+                property: function (idx) { return idx === 1 ? prop : null; },
+                moveTo: function (newPos) {
+                    var idx = items.indexOf(eff);
+                    if (idx >= 0) {
+                        items.splice(idx, 1);
+                        items.splice(newPos - 1, 0, eff);
+                    }
+                },
+                remove: function () {
+                    var idx = items.indexOf(eff);
+                    if (idx >= 0) items.splice(idx, 1);
+                }
+            };
+            Object.defineProperty(prop, "value", {
+                get: function () { return val; },
+                set: function (v) { val = v; }
+            });
+            items.push(eff);
+            return eff;
+        },
+        property: function (idx) { return items[idx - 1] || null; }
+    };
+    Object.defineProperty(parade, "numProperties", { get: function () { return items.length; } });
+    return parade;
+}
+
+function makeFullStubLayer(comp, index, name) {
+    var parade = makeStubEffectParade(null);
+    var scaleProp = {
+        matchName: "ADBE Scale",
+        canSetExpression: true,
+        expression: "",
+        expressionEnabled: false,
+        expressionError: "",
+        numKeys: 0,
+        value: [100, 100],
+        valueAtTime: function () { return [100, 100]; }
+    };
+    var posProp = {
+        matchName: "ADBE Position",
+        canSetExpression: true,
+        dimensionsSeparated: false,
+        expression: "",
+        expressionEnabled: false,
+        expressionError: "",
+        numKeys: 0,
+        value: [0, 0],
+        valueAtTime: function () { return [0, 0]; }
+    };
+    var anchorProp = {
+        matchName: "ADBE Anchor Point",
+        value: [0, 0],
+        valueAtTime: function () { return [0, 0]; }
+    };
+    var rotProp = {
+        matchName: "ADBE Rotate Z",
+        canSetExpression: true,
+        expression: "",
+        expressionEnabled: false,
+        expressionError: "",
+        numKeys: 0,
+        value: 0,
+        valueAtTime: function () { return 0; }
+    };
+    var transformGroup = {
+        property: function (key) {
+            if (key === "ADBE Scale") return scaleProp;
+            if (key === "ADBE Position") return posProp;
+            if (key === "ADBE Anchor Point") return anchorProp;
+            if (key === "ADBE Rotate Z") return rotProp;
+            return null;
+        }
+    };
+    var layer = {
+        index: index,
+        name: name,
+        comment: "",
+        locked: false,
+        selected: false,
+        guideLayer: false,
+        threeDLayer: false,
+        containingComp: comp,
+        sourceRectAtTime: function () { return { left: 0, top: 0, width: 100, height: 100 }; },
+        property: function (key) {
+            if (key === "ADBE Effect Parade") return parade;
+            if (key === "ADBE Transform Group") return transformGroup;
+            return null;
+        },
+        remove: function () {
+            var idx = comp.layersList.indexOf(layer);
+            if (idx >= 0) {
+                comp.layersList.splice(idx, 1);
+                for (var k = 0; k < comp.layersList.length; k++) comp.layersList[k].index = k + 1;
+            }
+        }
+    };
+    return layer;
+}
+
+function makeFullStubComp(id) {
+    var comp = {
+        id: id,
+        time: 0,
+        layersList: [],
+        layer: function (i) { return comp.layersList[i - 1] || null; },
+        layers: {
+            addShape: function () {
+                var shape = makeFullStubLayer(comp, comp.layersList.length + 1, "Shape Layer");
+                // Simulate AE selecting the newly created layer.
+                for (var i = 0; i < comp.layersList.length; i++) comp.layersList[i].selected = false;
+                shape.selected = true;
+                comp.layersList.push(shape);
+                return shape;
+            }
+        }
+    };
+    Object.defineProperty(comp, "numLayers", { get: function () { return comp.layersList.length; } });
+    Object.defineProperty(comp, "selectedLayers", {
+        get: function () {
+            var sel = [];
+            for (var i = 0; i < comp.layersList.length; i++) {
+                if (comp.layersList[i].selected) sel.push(comp.layersList[i]);
+            }
+            return sel;
+        }
+    });
+    return comp;
+}
+
+var libComp = makeFullStubComp(42);
+var libDriver = makeFullStubLayer(libComp, 1, "Driver");
+var libTarget = makeFullStubLayer(libComp, 2, "Target");
+libComp.layersList.push(libDriver, libTarget);
+libTarget.selected = true; // Initial selection: [libTarget]
+
+libUndo.begin = libUndo.end = 0;
+var coreResult = lib.createRigCore(libComp, [libDriver], [libTarget], ["scale"]);
+assert(libUndo.begin === 0 && libUndo.end === 0, "createRigCore opened an undo group");
+assert(coreResult && coreResult.id && coreResult.controller && coreResult.count === 1,
+    "createRigCore returned an incomplete result");
+assert(coreResult.targets && coreResult.targets.length === 1 && coreResult.targets[0] === libTarget,
+    "createRigCore did not return affected target layer objects");
+assert(Array.isArray(coreResult.skipped) && coreResult.skipped.length === 0,
+    "createRigCore skipped should be an empty array");
+assert(!libDriver.selected && libTarget.selected && !coreResult.controller.selected,
+    "createRigCore did not preserve the initial layer selection");
+assert(lib.rigStructureIsComplete(libComp, coreResult.id), "createRigCore did not build a complete rig");
+assert(lib.findController(libComp, coreResult.id) === coreResult.controller, "findController did not find core rig");
+assert(lib.findRigMembers(libComp, coreResult.id).length === 1, "findRigMembers did not find core target");
+
+// Forced-rollback hook works in createRigCore and leaves selection intact.
+var faultTarget = makeFullStubLayer(libComp, libComp.layersList.length + 1, "FaultTarget");
+libComp.layersList.push(faultTarget);
+var layerCountBeforeFault = libComp.numLayers;
+lib.setFault("create");
+var faultThrew = false;
+try {
+    lib.createRigCore(libComp, [libDriver], [faultTarget], ["scale"]);
+} catch (faultError) {
+    faultThrew = true;
+} finally {
+    lib.setFault("");
+}
+assert(faultThrew, "setFault('create') did not throw in createRigCore");
+assert(libComp.numLayers === layerCountBeforeFault, "createRigCore rollback did not remove controller");
+assert(faultTarget.comment === "" && lib.targetProperty(faultTarget, "scale").expression === "",
+    "createRigCore rollback did not restore target state");
+assert(libTarget.selected && !faultTarget.selected, "createRigCore rollback did not preserve selection");
+assert(libUndo.begin === 0 && libUndo.end === 0, "createRigCore rollback opened an undo group");
+
+// Standalone createRig still opens one undo group and selects the controller.
+var standaloneTarget = makeFullStubLayer(libComp, libComp.layersList.length + 1, "StandaloneTarget");
+libComp.layersList.push(standaloneTarget);
+undo.begin = undo.end = 0;
+var standaloneResult = api.createRig(libComp, [libDriver], [standaloneTarget], ["scale"]);
+assert(undo.begin === 1 && undo.end === 1, "createRig did not open exactly one undo group");
+assert(standaloneResult.controller.selected && !libTarget.selected,
+    "createRig did not select the created controller");
+
 console.log("ProxRig smoke tests passed: " + passed);

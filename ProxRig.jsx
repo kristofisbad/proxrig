@@ -163,6 +163,15 @@
         return item && item instanceof CompItem ? item : null;
     }
 
+    function selectedLayersCopy(comp) {
+        var result = [];
+        var selected = null;
+        try { selected = comp.selectedLayers; } catch (error) {}
+        if (!selected) return result;
+        for (var i = 0; i < selected.length; i++) result.push(selected[i]);
+        return result;
+    }
+
     function sameLayer(first, second) {
         if (!first || !second) return false;
         try {
@@ -1788,7 +1797,7 @@
 
     // ========== CREATE / UPDATE ==========
 
-    function createRig(comp, drivers, targets, propertyIds, poseLayer) {
+    function prepareCreateRig(comp, drivers, targets, propertyIds, poseLayer) {
         validateDrivers(comp, drivers);
         if (!targets || targets.length === 0) throw refuse("Select targets.");
         if (!propertyIds || propertyIds.length === 0) throw refuse("Choose at least one reaction.");
@@ -1828,51 +1837,103 @@
                 }
             }
         }
+        return {
+            comp: comp,
+            drivers: drivers,
+            targets: targets,
+            propertyIds: propertyIds,
+            poseLayer: poseLayer,
+            hasPose: hasPose,
+            poseSources: poseSources,
+            skipped: skipped,
+            instanceId: instanceId,
+            matchedPose: matchedPose,
+            snapshots: snapshots,
+            originalComments: originalComments
+        };
+    }
+
+    function executeCreateRig(plan, selectController) {
+        var comp = plan.comp;
+        var drivers = plan.drivers;
+        var targets = plan.targets;
+        var propertyIds = plan.propertyIds;
+        var poseLayer = plan.poseLayer;
+        var hasPose = plan.hasPose;
+        var poseSources = plan.poseSources;
+        var skipped = [].concat(plan.skipped);
+        var instanceId = plan.instanceId;
+        var matchedPose = plan.matchedPose;
+        var snapshots = plan.snapshots;
+        var originalComments = plan.originalComments;
+        var prevSelection = selectController ? null : selectedLayersCopy(comp);
         var controller = null;
         var addedLinks = [];
-        withUndoGroup("Create ProxRig reaction", function () {
-            try {
-                controller = comp.layers.addShape();
-                controller.name = uniqueLayerName(comp, CONTROL_NAME);
-                controller.guideLayer = true;
-                controller.comment = buildRigLine({ id: instanceId, role: "controller", props: propertyIds });
-                ensureControllerEffects(controller, drivers, propertyIds, null, poseLayer);
-                var offsets = [];
-                var links = [];
-                for (i = 0; i < targets.length; i++) {
-                    offsets.push(twoDVisibleCenterOffset(targets[i], comp.time));
-                    links.push(ensureTargetLink(targets[i], controller, "", addedLinks));
-                }
-                var lags = measureLags(controller, targets, offsets, drivers, comp.time);
-                for (i = 0; i < targets.length; i++) {
-                    var target = { offset: offsets[i], lag: lags[i], seed: newSeed() };
-                    for (p = 0; p < propertyIds.length; p++) {
-                        if (propertyIds[p] !== "pose") {
-                            applyReaction(targetProperty(targets[i], propertyIds[p]), propertyIds[p],
-                                instanceId, links[i], propertyIds, drivers.length, target);
-                        }
-                    }
-                    if (hasPose) {
-                        applyPoseReactions(targets[i], matchedPose[i], poseSources, instanceId,
-                            links[i], propertyIds, drivers.length, target, skipped);
-                    }
-                    writeTargetData(targets[i], instanceId, links[i], propertyIds, target);
-                    faultPoint("create");
-                }
-                selectLayers(comp, [controller]);
-            } catch (error) {
-                for (var s = snapshots.length - 1; s >= 0; s--) restorePropertySnapshot(snapshots[s]);
-                for (var c = 0; c < originalComments.length; c++) {
-                    try { originalComments[c].layer.comment = originalComments[c].comment; } catch (commentError) {}
-                }
-                for (var a = 0; a < addedLinks.length; a++) {
-                    removeEffect(findEffect(addedLinks[a].layer, addedLinks[a].name, LAYER_CONTROL));
-                }
-                try { if (controller) controller.remove(); } catch (controllerError) {}
-                throw error;
+        var i;
+        var p;
+        try {
+            controller = comp.layers.addShape();
+            controller.name = uniqueLayerName(comp, CONTROL_NAME);
+            controller.guideLayer = true;
+            controller.comment = buildRigLine({ id: instanceId, role: "controller", props: propertyIds });
+            ensureControllerEffects(controller, drivers, propertyIds, null, poseLayer);
+            var offsets = [];
+            var links = [];
+            for (i = 0; i < targets.length; i++) {
+                offsets.push(twoDVisibleCenterOffset(targets[i], comp.time));
+                links.push(ensureTargetLink(targets[i], controller, "", addedLinks));
             }
+            var lags = measureLags(controller, targets, offsets, drivers, comp.time);
+            for (i = 0; i < targets.length; i++) {
+                var target = { offset: offsets[i], lag: lags[i], seed: newSeed() };
+                for (p = 0; p < propertyIds.length; p++) {
+                    if (propertyIds[p] !== "pose") {
+                        applyReaction(targetProperty(targets[i], propertyIds[p]), propertyIds[p],
+                            instanceId, links[i], propertyIds, drivers.length, target);
+                    }
+                }
+                if (hasPose) {
+                    applyPoseReactions(targets[i], matchedPose[i], poseSources, instanceId,
+                        links[i], propertyIds, drivers.length, target, skipped);
+                }
+                writeTargetData(targets[i], instanceId, links[i], propertyIds, target);
+                faultPoint("create");
+            }
+            if (selectController) selectLayers(comp, [controller]);
+        } catch (error) {
+            for (var s = snapshots.length - 1; s >= 0; s--) restorePropertySnapshot(snapshots[s]);
+            for (var c = 0; c < originalComments.length; c++) {
+                try { originalComments[c].layer.comment = originalComments[c].comment; } catch (commentError) {}
+            }
+            for (var a = 0; a < addedLinks.length; a++) {
+                removeEffect(findEffect(addedLinks[a].layer, addedLinks[a].name, LAYER_CONTROL));
+            }
+            try { if (controller) controller.remove(); } catch (controllerError) {}
+            throw error;
+        } finally {
+            if (!selectController) selectLayers(comp, prevSelection);
+        }
+        return {
+            id: instanceId,
+            controller: controller,
+            targets: [].concat(targets),
+            count: targets.length,
+            skipped: skipped
+        };
+    }
+
+    function createRigCore(comp, drivers, targets, propertyIds, poseLayer) {
+        var plan = prepareCreateRig(comp, drivers, targets, propertyIds, poseLayer);
+        return executeCreateRig(plan, false);
+    }
+
+    function createRig(comp, drivers, targets, propertyIds, poseLayer) {
+        var plan = prepareCreateRig(comp, drivers, targets, propertyIds, poseLayer);
+        var result = null;
+        withUndoGroup("Create ProxRig reaction", function () {
+            result = executeCreateRig(plan, true);
         });
-        return { id: instanceId, controller: controller, count: targets.length, skipped: skipped };
+        return result;
     }
 
     function writeTargetData(layer, instanceId, linkName, propertyIds, target) {
@@ -2524,13 +2585,6 @@
             }
         }
 
-        function selectedLayersCopy(comp) {
-            var result = [];
-            var selected = comp.selectedLayers;
-            for (var i = 0; i < selected.length; i++) result.push(selected[i]);
-            return result;
-        }
-
         function selectedPropertyIds() {
             var ids = [];
             for (var i = 0; i < propertyChecks.length; i++) {
@@ -2896,6 +2950,7 @@
     if (typeof $ !== "undefined" && $.global && $.global.__PROXRIG_TEST_MODE__) {
         $.global.__PROXRIG_TEST_API__ = {
             createRig: createRig,
+            createRigCore: createRigCore,
             updateRig: updateRig,
             removeRig: removeRig,
             bakeRig: bakeRig,
@@ -2932,6 +2987,26 @@
             withUndoGroup: withUndoGroup,
             setFault: function (name) { testFault = name || ""; }
         };
+        return;
+    }
+
+    if (typeof PROXRIG_LIBRARY === "object" && PROXRIG_LIBRARY !== null) {
+        PROXRIG_LIBRARY.version = 10;
+        PROXRIG_LIBRARY.createRigCore = createRigCore;
+        PROXRIG_LIBRARY.findController = findController;
+        PROXRIG_LIBRARY.findControllers = findControllers;
+        PROXRIG_LIBRARY.findRigMembers = findRigMembers;
+        PROXRIG_LIBRARY.layerRigId = layerRigId;
+        PROXRIG_LIBRARY.parseRigLine = parseRigLine;
+        PROXRIG_LIBRARY.selectionContext = selectionContext;
+        PROXRIG_LIBRARY.rigStructureIsComplete = rigStructureIsComplete;
+        PROXRIG_LIBRARY.controllerDrivers = controllerDrivers;
+        PROXRIG_LIBRARY.controllerPoseLayer = controllerPoseLayer;
+        PROXRIG_LIBRARY.targetProperty = targetProperty;
+        PROXRIG_LIBRARY.findEffect = findEffect;
+        PROXRIG_LIBRARY.expressionOwnedBy = expressionOwnedBy;
+        PROXRIG_LIBRARY.expressionIsOurs = expressionIsOurs;
+        PROXRIG_LIBRARY.setFault = function (name) { testFault = name || ""; };
         return;
     }
 

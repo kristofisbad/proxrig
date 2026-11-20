@@ -66,6 +66,15 @@ Rotate, Opacity) through one editable guide layer.
 - Ownership uses exact v9 headers (`// ProxRig:v9`) and metadata
   (`ProxRig:v9;`), never display names. Older rigs, including ProximityField
   ones, get `Old reaction found.` and are never changed.
+- Library mode: when `PROXRIG_LIBRARY` is visible as a non-null object in the
+  enclosing scope, `ProxRig.jsx` populates it and returns without building UI.
+  It exports `version` (`10`), `createRigCore` (undo-free `createRig` that
+  preserves layer selection and returns `{ id, controller, targets, count, skipped }`),
+  and read-only rig-inspection helpers (`findController`, `findControllers`,
+  `findRigMembers`, `layerRigId`, `parseRigLine`, `selectionContext`,
+  `rigStructureIsComplete`, `controllerDrivers`, `controllerPoseLayer`,
+  `targetProperty`, `findEffect`, `expressionOwnedBy`, `expressionIsOurs`,
+  `setFault`).
 - Out of scope: a Response curve, driver identity controls, and migration of
   old rigs.
 
