@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Keep the AE-installed copies of this repo in sync (see ae-install.json and
+# sync-installed.mjs in the ae-extendscript-wsl skill). Never blocks the git
+# operation: the script itself always exits 0.
+repo="$(git rev-parse --show-toplevel)"
+sync="$repo/.claude/skills/ae-extendscript-wsl/scripts/sync-installed.mjs"
+if [ ! -f "$sync" ]; then
+  sync="$HOME/agent-config/skills/ae-extendscript-wsl/scripts/sync-installed.mjs"
+fi
+node "$sync" "$repo" || true
+exit 0
