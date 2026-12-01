@@ -12,6 +12,18 @@ Standalone ProxRig After Effects tool; this repository is the canonical source.
   script in AE 26.5.
 - `README.md` is user documentation; `PLAN.md` is the current product contract.
 
+## Invariants
+
+- Keep `PROXRIG_LIBRARY`'s export names and
+  `createRigCore(comp, drivers, targets, propertyIds, poseLayer)` (undo-free,
+  restores the selection) stable: `after-effects/ae-motion-agent` calls them.
+- The marked RigStack section of `ProxRig.jsx` (`// ---- RigStack v1 (shared
+  with AutoCarousel) ----`) stays byte-identical to
+  `autocarousel/AutoCarousel-CEP/jsx/RigStack.jsx`.
+- New rigs use only v10 ownership: `// ProxRig:v10:<id>:<kind>` headers and
+  `ProxRig:v10;` metadata. v9 and older rigs are user content and are never
+  changed.
+
 Checks follow the `Plain JSX tool loop` in the shared `ae-extendscript-wsl`
 skill. Here:
 
@@ -19,5 +31,7 @@ skill. Here:
 node tests/proxrig_smoke.js
 node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots <dir> tests/ProxRig-SelfTest.jsx   # look at the screenshots
 node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs tests/ProxRig-Bench.jsx
-node .claude/skills/ae-extendscript-wsl/scripts/install-ae-tool.mjs ProxRig.jsx
+# install-ae-tool.mjs defaults to the newest AE, which is not writable and holds no user panels
+AE_SCRIPTUI_DIR="/mnt/c/Program Files/Adobe/Adobe After Effects 2026/Support Files/Scripts/ScriptUI Panels" \
+  node .claude/skills/ae-extendscript-wsl/scripts/install-ae-tool.mjs ProxRig.jsx
 ```

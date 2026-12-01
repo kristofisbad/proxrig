@@ -3,8 +3,9 @@
 Current product contract. Git history holds how it got here.
 
 **Status:** v10 implemented (Pose and the ProxRig side of the shared
-stack). Last host run: 2026-11-19, After Effects 27.0, 71 of 71 self-test
-cases passed; narrow and wide panel screenshots checked the same day.
+stack). Last host run: 2026-11-20, After Effects 27.0x78, 71 of 71 self-test
+cases passed; `node tests/proxrig_smoke.js` passes. Narrow and wide panel
+screenshots were last checked on 2026-11-19.
 
 ## What it does
 
@@ -16,9 +17,9 @@ Rotate, Opacity) through one editable guide layer.
 - Create adds one source-free guide Shape layer, `ProxRig` (with a suffix
   only if needed). Its Effect Controls, in order, are `Range`, `Inner Range`,
   `Delay`, `Variation`, `Combine`, the enabled amounts (`Move`, `Scale`,
-  `Rotate`, `Opacity`), then `Driver 1`, `Driver 2`, and so on. Each target
-  gets one Layer Control, `ProxRig`, pointing to the guide. Driver layers get
-  nothing.
+  `Rotate`, `Opacity`), `Pose` when Pose is on, then `Driver 1`, `Driver 2`,
+  and so on. Each target gets one Layer Control, `ProxRig`, pointing to the
+  guide. Driver layers get nothing.
 - Range is the XYZ distance in comp pixels from a driver. Strength is 1
   within `Inner Range` (default 0) and eases out quadratically to 0 at Range.
 - By default only the nearest driver counts. With `Combine` on, all drivers
@@ -55,7 +56,7 @@ Rotate, Opacity) through one editable guide layer.
 - Remove runs immediately in one undo step on any rig the selection resolves
   to, complete or damaged. With only targets selected, it removes just those
   and keeps the rest of the reaction; with the guide selected, or all of the
-  targets, it removes the whole reaction. It clears only exact v9 expressions
+  targets, it removes the whole reaction. It clears only exact v10 expressions
   and metadata, deletes unmodified generated controls and links that point
   to the guide, to no layer, or to the target itself, and keeps and detaches
   anything with user content or ambiguity (duplicate guides, redirected
@@ -63,8 +64,9 @@ Rotate, Opacity) through one editable guide layer.
 - AE 26.5 re-points a Layer Control to its own layer when the linked layer is
   deleted. A self-reference therefore means "deleted": a deleted guide or
   driver switches the reaction off, and the panel shows `A driver is missing.`
-- Ownership uses exact v9 headers (`// ProxRig:v9`) and metadata
-  (`ProxRig:v9;`), never display names. Older rigs, including ProximityField
+- Ownership uses exact v10 headers (`// ProxRig:v10:<id>:<kind>`, and
+  `// ProxRig:v10:<id>:pose:<n>` per Pose property) and `ProxRig:v10;`
+  metadata, never display names. v9 and older rigs, including ProximityField
   ones, get `Old reaction found.` and are never changed.
 - Library mode: when `PROXRIG_LIBRARY` is visible as a non-null object in the
   enclosing scope, `ProxRig.jsx` populates it and returns without building UI.
@@ -90,9 +92,10 @@ Rotate, Opacity) through one editable guide layer.
 ## Panel
 
 ```
-[ Set drivers ]
+[ Set drivers ]  [ Set pose ]
 [ ] Move      [x] Scale
 [ ] Rotate    [ ] Opacity
+[ ] Pose
 [ Create ]                ← Update when a rig is selected
 [ Bake ]  [ Remove ]      ← only for a selected rig
 2 drivers · 3 targets ready.
@@ -106,13 +109,14 @@ shared skill's `ae-project-rules.md`). Instead each click revalidates: a
 damaged rig allows only Remove, mixed or old selections refuse mutation, and
 refusals appear in the status line. A click whose Create/Update label was
 changed by the refresh does nothing and asks for another click. Refresh is
-event-driven, with no polling. The four options live
-only on the guide, not in the panel.
+event-driven, with no polling. The options live only on the guide, not in the
+panel.
 
 ## Status messages
 
 Context: `Open a comp.` · `Select drivers.` · `2 drivers set.` ·
 `2 drivers · 3 targets ready.` · `2 drivers · 3 targets.` (rig selected) ·
+`Pose: <layer name>.` (appended when a pose is set) ·
 `Update to 2 drivers.` · `Update adds 1 target.` ·
 `Update to 2 drivers, adds 1 target.` · `A driver is missing.` ·
 `Damaged reaction selected.` · `Mixed reactions selected.` ·
@@ -120,6 +124,10 @@ Context: `Open a comp.` · `Select drivers.` · `2 drivers set.` ·
 
 Results: `Reaction created.` · `Reaction updated.` · `Reaction baked.` ·
 `Bake cancelled.` · `Reaction removed.` · `1 target removed.`
+
+Refusals with their own text: `Set a pose layer.` ·
+`The pose layer has no keyed properties.` · `The pose layer can't be a target.` ·
+`Pose and <X> both change <X>.` · `Bake the carousel first.`
 
 Expected refusals show their short reason in the status line (for example
 `Target is locked.`) with no dialog. Only unexpected After Effects errors show
@@ -140,15 +148,12 @@ for each reading reaction, so it overstates render cost. Neither the render
 queue nor `saveFrameToPng` could be timed from a script in AE 26.5. Large
 rigs preview slowly; Bake before final renders.
 
-## v10
+## Pose
 
-v10 adds a **Pose** reaction built on Cascade's property engine and makes
-ProxRig expressions shareable with AutoCarousel (see "Sharing with
-AutoCarousel"). Everything in v9 above stays the behavior of v10 unless
-this section says otherwise. v9 rigs keep playing, show `Old reaction
-found.`, and are never changed.
-
-### Pose
+Pose reacts with any keyed property, built on Cascade's property engine.
+ProxRig expressions are also shareable with AutoCarousel (see "Sharing with
+AutoCarousel"); v9 rigs keep playing, show `Old reaction found.`, and are
+never changed.
 
 - The user keys any properties on one layer, the **pose layer**, from rest
   (first key) to full reaction (last key). Targets move from their own value
@@ -193,32 +198,9 @@ found.`, and are never changed.
   reported as skipped.
 - Bake and Remove cover Pose properties like the built-in reactions.
 - The Cascade functions ProxRig needs are ported into one marked section of
-  `ProxRig.jsx` (`// Ported from cascade/Cascade.jsx <commit>`), adapted only
-  where ProxRig's structure needs it. The two files are maintained
-  separately.
-
-### Ownership and messages
-
-- `// ProxRig:v10:<id>:<kind>` (built-in) and `// ProxRig:v10:<id>:pose:<n>`
-  (Pose property n) headers, `ProxRig:v10;` metadata. v9 and older are
-  `Old reaction found.`
-- New status texts: `Pose: <layer name>.` (in the context line after the
-  driver count when a pose is set), `Set a pose layer.`,
-  `The pose layer has no keyed properties.`, `The pose layer can't be a target.`,
-  `Pose and <X> both change <X>.`, `Bake the carousel first.`
-
-### Tests (v10)
-
-- Node smoke: Pose math for every kind, matching (path, index fallback,
-  separated Position, 3D to 2D), Time Remap wiring, built-in/Pose conflict
-  refusal, v10 ownership, v9 refused as old, and the RigStack fixture
-  (shared contract) with a synthetic AutoCarousel block.
-- AE self-test: Pose on Roundness, Tint amount, Scale and Time Remap of
-  precomp targets; live re-point of `Pose`; Update after keying a new pose
-  property; Bake and Remove of Pose; RigStack with a synthetic AutoCarousel
-  block (create in both orders, remove either, Bake refusal); the panel
-  with `Set pose` at narrow and wide widths (screenshots).
-- Bench: still to add a run with Pose on two properties (open).
+  `ProxRig.jsx` (`// ---- Ported from cascade/Cascade.jsx 0a659eb ----`),
+  adapted only where ProxRig's structure needs it. The two files are
+  maintained separately.
 
 ## Sharing with AutoCarousel
 
@@ -290,12 +272,32 @@ them react as they pass it. This contract is identical in both repositories'
   ownership metadata, reaction math, falloff, Inner Range, Combine,
   Variation, Delay, 2D and 3D, missing-resource and self-reference fallbacks,
   Bake reduction, refusal errors, balanced undo groups, and no undo group for
-  refused actions, plus source guards (ES3 syntax, no polling, no Null or
-  Solid helpers, ASCII-only ExtendScript, no visible version numbers).
+  refused actions; Pose math for every kind, matching (path, index fallback,
+  separated Position, 3D to 2D), Time Remap wiring, Pose conflicts, and v9
+  refused as old; the RigStack fixture with a synthetic AutoCarousel block;
+  plus source guards (ES3 syntax, no polling, no Null or Solid helpers,
+  ASCII-only ExtendScript, no visible version numbers).
 - `tests/ProxRig-SelfTest.jsx` runs unattended through the `AE_SELFTEST`
   runner (71 cases). It covers the core API across layer kinds, frame rates,
   inputs, options, adding and partially removing targets, repeat and cleanup,
-  and forced mid-operation failures in Create, Update, and Bake. It also
-  builds the real panel, drives it with `notify`, and captures narrow and
-  wide screenshots with `--shots`.
+  and forced mid-operation failures in Create, Update, and Bake; Pose on
+  Roundness, Tint amount, Scale, and precomp Time Remap, a live re-point of
+  `Pose`, Update after keying a new pose property, and Bake and Remove of
+  Pose; RigStack with a synthetic AutoCarousel block (both apply orders,
+  remove either, Bake refusal). It also builds the real panel, drives it with
+  `notify`, and captures narrow and wide screenshots with `--shots`.
 - Manual checks: one-step Undo, docked-panel layout, and mouse-driven refresh.
+
+## Open items
+
+- **Bench Pose:** add a run with Pose on two properties, then record the
+  numbers under Performance.
+- **RigStack drift guard:** the byte-identity check against
+  `AutoCarousel-CEP/jsx/RigStack.jsx` lives only in
+  `autocarousel/tests/autocarousel_smoke.js`, and it skips when
+  `../proxrig/ProxRig.jsx` is missing, so ProxRig can change its copy
+  unnoticed. Add the same check to `tests/proxrig_smoke.js`.
+- **Installed copy:** the panel installed in AE 2026 is from 2026-11-19 and
+  predates the `PROXRIG_LIBRARY` hook (`e7a7528`); the v10 Pose and RigStack
+  work is in it. Reinstall it with `AE_SCRIPTUI_DIR` set to the AE 2026 folder
+  (see `AGENTS.md`).
