@@ -31,7 +31,7 @@ skill. Here:
 node tests/proxrig_smoke.js
 node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots <dir> tests/ProxRig-SelfTest.jsx   # look at the screenshots
 node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs tests/ProxRig-Bench.jsx
-# install-ae-tool.mjs defaults to the newest AE, which is not writable and holds no user panels
+# install-ae-tool.mjs defaults to AE 2026 (the working version, owner decision 2026-12-01); AE_SCRIPTUI_DIR still overrides
 AE_SCRIPTUI_DIR="/mnt/c/Program Files/Adobe/Adobe After Effects 2026/Support Files/Scripts/ScriptUI Panels" \
   node .claude/skills/ae-extendscript-wsl/scripts/install-ae-tool.mjs ProxRig.jsx
 ```
