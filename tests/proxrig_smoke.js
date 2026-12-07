@@ -1097,4 +1097,27 @@ assert(undo.begin === 1 && undo.end === 1, "createRig did not open exactly one u
 assert(standaloneResult.controller.selected && !libTarget.selected,
     "createRig did not select the created controller");
 
+// RigStack drift guard: the marked section must stay byte-identical to
+// AutoCarousel's copy. Skips (with a note) only when the sibling checkout is
+// missing, as AutoCarousel's own smoke test does for ProxRig.
+(function () {
+    var startTag = "// ---- RigStack v1 (shared with AutoCarousel) ----";
+    var endTag = "// ---- end of RigStack v1 ----";
+    var acPath = path.join(root, "..", "autocarousel", "AutoCarousel-CEP", "jsx", "RigStack.jsx");
+    if (!fs.existsSync(acPath)) {
+        console.log("Note: " + acPath + " not found; skipped byte-identical RigStack check.");
+        return;
+    }
+    var acSource = fs.readFileSync(acPath, "utf8");
+    function block(text) {
+        var start = text.indexOf(startTag);
+        var end = text.indexOf(endTag);
+        return start === -1 || end === -1 ? null : text.substring(start, end + endTag.length);
+    }
+    var mine = block(source);
+    assert(mine !== null, "ProxRig.jsx lost its RigStack section markers");
+    assert(mine === block(acSource),
+        "ProxRig.jsx RigStack section is not byte-identical to AutoCarousel-CEP/jsx/RigStack.jsx");
+})();
+
 console.log("ProxRig smoke tests passed: " + passed);

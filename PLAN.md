@@ -140,10 +140,11 @@ AE's expression engine is slow at math, so expressions stay lean:
 reactions read Position instead of calling `thisLayer.toWorld` (which also
 evaluated the other reactions), and the Move inversion exits early out of
 reach and tries the nearest driver first. `tests/ProxRig-Bench.jsx` times
-script-side evaluation of 100 targets × 3 drivers; on 2026-11-19 (AE 27.0,
-JavaScript engine, v10 RigStack form) all four reactions took 418 ms per
-frame (Move alone 83, the other three 450, all options on 530). Pose is not
-benched yet. Script timing re-evaluates Position
+script-side evaluation of 100 targets × 3 drivers; on 2026-12-07 (AE 26.5,
+JavaScript engine, v10 RigStack form) all four reactions took 582 ms per
+frame (Move alone 95, the other three 634, all options on 968), and a Pose
+rig on Scale and Rotation took 264 (on 2026-11-19 in AE 27.0 the four
+reactions took 418). Script timing re-evaluates Position
 for each reading reaction, so it overstates render cost. Neither the render
 queue nor `saveFrameToPng` could be timed from a script in AE 26.5. Large
 rigs preview slowly; Bake before final renders.
@@ -276,7 +277,10 @@ them react as they pass it. This contract is identical in both repositories'
   separated Position, 3D to 2D), Time Remap wiring, Pose conflicts, and v9
   refused as old; the RigStack fixture with a synthetic AutoCarousel block;
   plus source guards (ES3 syntax, no polling, no Null or Solid helpers,
-  ASCII-only ExtendScript, no visible version numbers).
+  ASCII-only ExtendScript, no visible version numbers), and the RigStack
+  drift guard: the marked section must be byte-identical to
+  `../autocarousel/AutoCarousel-CEP/jsx/RigStack.jsx` (skipped with a note
+  only when that checkout is missing).
 - `tests/ProxRig-SelfTest.jsx` runs unattended through the `AE_SELFTEST`
   runner (71 cases). It covers the core API across layer kinds, frame rates,
   inputs, options, adding and partially removing targets, repeat and cleanup,
@@ -290,14 +294,4 @@ them react as they pass it. This contract is identical in both repositories'
 
 ## Open items
 
-- **Bench Pose:** add a run with Pose on two properties, then record the
-  numbers under Performance.
-- **RigStack drift guard:** the byte-identity check against
-  `AutoCarousel-CEP/jsx/RigStack.jsx` lives only in
-  `autocarousel/tests/autocarousel_smoke.js`, and it skips when
-  `../proxrig/ProxRig.jsx` is missing, so ProxRig can change its copy
-  unnoticed. Add the same check to `tests/proxrig_smoke.js`.
-- **Installed copy:** the panel installed in AE 2026 is from 2026-11-19 and
-  predates the `PROXRIG_LIBRARY` hook (`e7a7528`); the v10 Pose and RigStack
-  work is in it. Reinstall it with `AE_SCRIPTUI_DIR` set to the AE 2026 folder
-  (see `AGENTS.md`).
+- None.

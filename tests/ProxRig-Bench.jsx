@@ -6,7 +6,8 @@
  * Unattended: node <skill>/scripts/run-ae-selftest.mjs tests/ProxRig-Bench.jsx
  * Manual: File > Scripts > Run Script File, then read the summary alert.
  *
- * Builds one rig with 100 targets x 3 drivers and times script-side
+ * Builds one rig with 100 targets x 3 drivers (and a second one reacting
+ * with Pose on Scale and Rotation) and times script-side
  * evaluation of every reacting property over fresh frames (AE caches results
  * per frame), minus the cost of the same number of calls on properties
  * without expressions. Use it to compare expression versions: in AE 26.5 the
@@ -100,8 +101,34 @@
         setControl(rig.controller, "Variation", 50);
         setControl(rig.controller, "Combine", 1);
         var options = Math.round(msPerFrame(comp, reacting(PROPS)) - overhead);
+        // Pose on two properties (Scale and Rotation), in its own comp with
+        // the same drivers and target grid, default controls.
+        var poseComp = folder.items.addComp("__ProxRig_Bench_Pose", 1280, 720, 1, 20, 25);
+        var poseDrivers = [];
+        for (var pd = 0; pd < DRIVERS; pd++) {
+            var poseDriver = addBox(poseComp, "Driver " + pd, [200 + pd * 400, 200]);
+            transform(poseDriver, "ADBE Position").setValueAtTime(0, [200 + pd * 400, 200]);
+            transform(poseDriver, "ADBE Position").setValueAtTime(10, [300 + pd * 300, 600]);
+            poseDrivers.push(poseDriver);
+        }
+        var poseLayer = addBox(poseComp, "Pose", [640, 680]);
+        transform(poseLayer, "ADBE Scale").setValuesAtTimes([0, 1], [[100, 100], [160, 160]]);
+        transform(poseLayer, "ADBE Rotate Z").setValuesAtTimes([0, 1], [0, 90]);
+        var poseTargets = [];
+        for (var pt = 0; pt < TARGETS; pt++) {
+            poseTargets.push(addBox(poseComp, "Target " + pt, [100 + (pt % 10) * 120, 60 + Math.floor(pt / 10) * 64]));
+        }
+        var poseRig = api.createRig(poseComp, poseDrivers, poseTargets, ["pose"], poseLayer);
+        setControl(poseRig.controller, "Range", 300);
+        var poseProps = [];
+        for (var pp = 0; pp < poseTargets.length; pp++) {
+            poseProps.push(transform(poseTargets[pp], "ADBE Scale"));
+            poseProps.push(transform(poseTargets[pp], "ADBE Rotate Z"));
+        }
+        var poseMs = Math.round(msPerFrame(poseComp, poseProps) - overhead / 2);
         summary = TARGETS + " targets x " + DRIVERS + " drivers, " + app.project.expressionEngine + ": all reactions " +
-            all + " ms/frame (Move alone " + moveOnly + ", the other three " + others + "; all options on " + options + ")";
+            all + " ms/frame (Move alone " + moveOnly + ", the other three " + others + "; all options on " + options +
+            "); Pose on Scale + Rotation " + poseMs + " ms/frame";
     } catch (error) {
         ok = false;
         summary = "Bench threw: " + (error.description || String(error)) + " (line " + error.line + ")";
