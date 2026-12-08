@@ -3,7 +3,7 @@
 Current product contract. Git history holds how it got here.
 
 **Status:** v10 implemented (Pose and the ProxRig side of the shared
-stack). Last host run: 2026-11-20, After Effects 27.0x78, 71 of 71 self-test
+stack). Last host run: 2026-12-08, After Effects 26.5.3x9, 72 of 72 self-test
 cases passed; `node tests/proxrig_smoke.js` passes. Narrow and wide panel
 screenshots were last checked on 2026-11-19.
 
@@ -140,10 +140,10 @@ AE's expression engine is slow at math, so expressions stay lean:
 reactions read Position instead of calling `thisLayer.toWorld` (which also
 evaluated the other reactions), and the Move inversion exits early out of
 reach and tries the nearest driver first. `tests/ProxRig-Bench.jsx` times
-script-side evaluation of 100 targets × 3 drivers; on 2026-12-07 (AE 26.5,
-JavaScript engine, v10 RigStack form) all four reactions took 582 ms per
-frame (Move alone 95, the other three 634, all options on 968), and a Pose
-rig on Scale and Rotation took 264 (on 2026-11-19 in AE 27.0 the four
+script-side evaluation of 100 targets × 3 drivers; on 2026-12-08 (AE 26.5,
+JavaScript engine, v10 RigStack form) all four reactions took 531 ms per
+frame (Move alone 110, the other three 547, all options on 617), and a Pose
+rig on Scale and Rotation took 234 (on 2026-11-19 in AE 27.0 the four
 reactions took 418). Script timing re-evaluates Position
 for each reading reaction, so it overstates render cost. Neither the render
 queue nor `saveFrameToPng` could be timed from a script in AE 26.5. Large
@@ -282,7 +282,7 @@ them react as they pass it. This contract is identical in both repositories'
   `../autocarousel/AutoCarousel-CEP/jsx/RigStack.jsx` (skipped with a note
   only when that checkout is missing).
 - `tests/ProxRig-SelfTest.jsx` runs unattended through the `AE_SELFTEST`
-  runner (71 cases). It covers the core API across layer kinds, frame rates,
+  runner (72 cases). It covers the core API across layer kinds, frame rates,
   inputs, options, adding and partially removing targets, repeat and cleanup,
   and forced mid-operation failures in Create, Update, and Bake; Pose on
   Roundness, Tint amount, Scale, and precomp Time Remap, a live re-point of

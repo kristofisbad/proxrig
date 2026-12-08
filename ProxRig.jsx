@@ -1681,6 +1681,7 @@
         var existingId = layerRigId(layer);
         if (existingId && existingId !== instanceId) throw refuse(layer.name + " belongs to another reaction.");
         if (layerHasConflictingOwnedExpression(layer, instanceId)) throw refuse(layer.name + " has a damaged reaction.");
+        if (layerHasOldReaction(layer)) throw refuse(layer.name + " has an old reaction.");
         var parade = effectParade(layer);
         var canAdd = false;
         try { canAdd = parade && parade.canAddProperty(LAYER_CONTROL); } catch (error) {}
@@ -1766,10 +1767,14 @@
                     dst: part.dst
                 });
             }
-            var isPos = poseTarget.path.length === 2 &&
-                poseTarget.path[0] === "ADBE Transform Group" && poseTarget.path[1] === "ADBE Position";
-            var sepMatch = poseTarget.path.length === 2 && poseTarget.path[0] === "ADBE Transform Group" ?
-                /^ADBE Position_([012])$/.exec(poseTarget.path[1]) : null;
+            // Paths hold property indexes, so Position is recognised by its
+            // match names.
+            var poseMatchName = "";
+            var inTransform = false;
+            try { poseMatchName = property.matchName; } catch (matchError) {}
+            try { inTransform = property.parentProperty.matchName === "ADBE Transform Group"; } catch (parentError) {}
+            var isPos = inTransform && poseMatchName === "ADBE Position";
+            var sepMatch = inTransform ? /^ADBE Position_([012])$/.exec(poseMatchName) : null;
             var expr = buildPoseExpression({
                 instanceId: instanceId,
                 kind: "pose:" + t,

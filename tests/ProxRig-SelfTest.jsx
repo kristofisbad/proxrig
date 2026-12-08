@@ -13,7 +13,7 @@
 (function proxRigSelfTest() {
     var TEST_NAME = "ProxRig Self-Test";
     var FIXTURE_PREFIX = "__ProxRig_SelfTest_";
-    var EXPECTED_TESTS = 71;
+    var EXPECTED_TESTS = 72;
     var selftest = $.global.AE_SELFTEST;
     var unattended = !!(selftest && selftest.unattended);
     var sessionId = "prst_" + new Date().getTime();
@@ -1547,6 +1547,26 @@
             api.createRig(comp, [driver], [targetSep], ["pose"], poseSep);
             assertTrue(tx.expressionError === "", "Pose on separated Position threw expression error");
             assertNear(tx.value, 140, 0.1, "Pose on separated Position did not evaluate");
+        });
+
+        test("Pose on Position stacked after AutoCarousel measures from the carousel position", function () {
+            var comp = makeFixture("Pose_Position_Stacked");
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var pose = addLayer(comp, "Pose", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            position(pose).setValuesAtTimes([0, 1], [[0, 0], [50, 0]]);
+            // The carousel moves the target far from the driver: the field must
+            // be measured there, not at the pre-carousel Position under it.
+            var acBlock = "// AutoCarousel:v11:id=ac_pos begin\nrigStackValue = (function (value) {\n" +
+                "return [value[0] + 5000, value[1]];\n})(rigStackValue);\n// AutoCarousel:v11 end";
+            position(target).expression = api.rigStackWith("", acBlock);
+            api.createRig(comp, [driver], [target], ["pose"], pose);
+            var parsed = api.rigStackParse(position(target).expression);
+            assertTrue(parsed !== null && parsed.blocks.length === 2 && parsed.blocks[1].owner === "ProxRig",
+                "Pose did not stack after AutoCarousel on Position");
+            assertTrue(position(target).expressionError === "", "Stacked Position pose threw expression error");
+            assertNear(position(target).value, [5100, 200], 0.1,
+                "Stacked Position pose reacted at the pre-carousel position");
         });
 
         if (testsRun !== EXPECTED_TESTS) {
