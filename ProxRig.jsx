@@ -1058,7 +1058,7 @@
         return true;
     }
 
-    // ---- Ported from cascade/Cascade.jsx 0a659eb ----
+    // ---- Ported from cascade/Cascade.jsx 1d4b2a6 ----
 
     function isIndexedGroup(group) {
         try { return group.propertyType === PropertyType.INDEXED_GROUP; } catch (error) { return false; }

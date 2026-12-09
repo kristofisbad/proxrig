@@ -199,7 +199,7 @@ never changed.
   reported as skipped.
 - Bake and Remove cover Pose properties like the built-in reactions.
 - The Cascade functions ProxRig needs are ported into one marked section of
-  `ProxRig.jsx` (`// ---- Ported from cascade/Cascade.jsx 0a659eb ----`),
+  `ProxRig.jsx` (`// ---- Ported from cascade/Cascade.jsx 1d4b2a6 ----`),
   adapted only where ProxRig's structure needs it. The two files are
   maintained separately.
 
