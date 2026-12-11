@@ -16,7 +16,7 @@ Standalone ProxRig After Effects tool; this repository is the canonical source.
 
 - Keep `PROXRIG_LIBRARY`'s export names and
   `createRigCore(comp, drivers, targets, propertyIds, poseLayer)` (undo-free,
-  restores the selection) stable: `after-effects/ae-motion-agent` calls them.
+  restores the selection) stable: `after-effects/motion-mcp` calls them.
 - The marked RigStack section of `ProxRig.jsx` (`// ---- RigStack v1 (shared
   with AutoCarousel) ----`) stays byte-identical to
   `autocarousel/AutoCarousel-CEP/jsx/RigStack.jsx`.
