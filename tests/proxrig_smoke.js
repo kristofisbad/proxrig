@@ -500,6 +500,51 @@ assert(source.indexOf("labelAtMousedown = applyButton.text;") >= 0 &&
     source.indexOf("clickedLabel !== expected") >= 0,
     "A click on a relabeled Create/Update must not run the other action");
 
+// The mousedown refresh must not walk every property of every selected layer
+// on each click: rig ids come from a cache keyed by layer.id and dropped when
+// the selection signature changes or an action forces a refresh.
+var panelCode = extractPanel();
+assert(panelCode.indexOf("var rigIdCache = {};") >= 0 &&
+    panelCode.indexOf("var rigIdCacheSignature = \"\";") >= 0,
+    "The panel must keep a rig id cache and its selection signature");
+var signatureBody = panelCode.substring(panelCode.indexOf("function rigIdSignature(comp, layers)"),
+    panelCode.indexOf("function primeRigIdCache(comp, layers, force)"));
+assert(signatureBody.indexOf("String(comp.id)") >= 0 && signatureBody.indexOf("layers[i].id") >= 0 &&
+    signatureBody.indexOf("layers[i].comment") >= 0,
+    "The rig id cache signature must cover the comp id plus each layer id and comment");
+assert(/if \(force \|\| key !== rigIdCacheSignature\) \{\s*rigIdCache = \{\};/.test(panelCode),
+    "A forced refresh must drop the rig id cache");
+var cachedBody = panelCode.substring(panelCode.indexOf("function cachedLayerRigId("),
+    panelCode.indexOf("function contextKey(comp, layers)"));
+assert(cachedBody.indexOf("rigIdCache.hasOwnProperty(key)") >= 0 &&
+    cachedBody.indexOf("var id = layerRigId(layer);") >= 0 &&
+    cachedBody.indexOf("rigIdCache[key] = id;") >= 0,
+    "cachedLayerRigId must fall back to layerRigId and store the answer by layer id");
+assert(panelCode.indexOf("cachedLayerRigId(layers[i])") >= 0 &&
+    panelCode.indexOf("selectionRigIds(layers, cachedLayerRigId)") >= 0,
+    "The panel refresh must read rig ids through the cache");
+assert(panelCode.indexOf("function refreshContext(force)") >= 0 &&
+    panelCode.indexOf("primeRigIdCache(comp, layers, force);") >= 0 &&
+    panelCode.indexOf("primeRigIdCache(comp, layers, force);") <
+    panelCode.indexOf("var signature = contextKey(comp, layers);"),
+    "refreshContext must prime the cache before it builds the context key");
+assert(panelCode.indexOf("selectionContext(comp, layers, cachedLayerRigId)") >= 0,
+    "runAction must classify the selection through the cache too");
+var actionButtons = ["setDriversButton", "setPoseButton", "applyButton", "bakeButton", "removeButton"];
+for (var b = 0; b < actionButtons.length; b++) {
+    var handlerStart = panelCode.indexOf(actionButtons[b] + ".onClick");
+    assert(handlerStart >= 0, actionButtons[b] + " has no click handler");
+    var handlerEnd = panelCode.indexOf(".onClick", handlerStart + actionButtons[b].length + 8);
+    if (handlerEnd < 0) handlerEnd = panelCode.indexOf("win.addEventListener(", handlerStart);
+    assert(panelCode.substring(handlerStart, handlerEnd).indexOf("runAction(") >= 0,
+        actionButtons[b] + " must run through runAction");
+}
+var runActionBody = panelCode.substring(panelCode.indexOf("function runAction(action)"),
+    panelCode.indexOf("function cleanupDetails(cleanup)"));
+assert(runActionBody.indexOf("refreshContext(true);") >= 0 &&
+    runActionBody.indexOf("primeRigIdCache(comp, layers, true);") >= 0,
+    "runAction must classify from fresh reads and force a refresh so no cached rig id outlives a mutation");
+
 // ---------- RigStack v1 (shared contract) ----------
 
 var acBlock = "// AutoCarousel:v11:id=ac_1 begin\nrigStackValue = (function (value) {\nreturn [value[0] + 100, value[1]];\n})(rigStackValue);\n// AutoCarousel:v11 end";
@@ -853,6 +898,28 @@ var v9Layer = fakeLayer(fakeComp, 4, {
     property: function () { return null; }
 });
 assert(api.selectionContext(fakeComp, [v9Layer]).mode === "old", "v9 layer was not classified as old");
+
+// A caller may supply its own rig id reader (the panel passes a cached one);
+// without it selectionContext still walks the layer's properties.
+var walkLayer = fakeLayer(fakeComp, 6, {
+    id: 601,
+    numProperties: 1,
+    property: function (i) {
+        if (i === 1) return {
+            propertyType: host.PropertyType.PROPERTY,
+            expression: wrapPrBlock("pr_walk", "scale", "return value;")
+        };
+        return null;
+    }
+});
+assert(api.selectionContext(fakeComp, [walkLayer]).id === "pr_walk",
+    "layerRigId did not fall back to the owned expressions");
+var lookupCalls = 0;
+var cachedContext = api.selectionContext(fakeComp, [walkLayer], function () { lookupCalls++; return "pr_cached"; });
+assert(cachedContext.id === "pr_cached" && lookupCalls === 1,
+    "selectionContext ignored the caller's rig id lookup");
+assert(api.selectionContext(fakeComp, [walkLayer], function () { return ""; }).mode === "new",
+    "selectionContext fell back to the property walk despite the lookup");
 var stackedMember = fakeLayer(fakeComp, 5, {
     comment: "ProxRig:v10;id=pr_ac;role=target;props=scale;",
     numProperties: 1,

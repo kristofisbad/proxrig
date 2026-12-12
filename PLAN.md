@@ -3,7 +3,7 @@
 Current product contract. Git history holds how it got here.
 
 **Status:** v10 implemented (Pose and the ProxRig side of the shared
-stack). Last host run: 2026-12-08, After Effects 26.5.3x9, 72 of 72 self-test
+stack). Last host run: 2026-12-12, After Effects 26.5.4x3, 72 of 72 self-test
 cases passed; `node tests/proxrig_smoke.js` passes. Narrow and wide panel
 screenshots were last checked on 2026-11-19.
 
@@ -109,7 +109,10 @@ shared skill's `ae-project-rules.md`). Instead each click revalidates: a
 damaged rig allows only Remove, mixed or old selections refuse mutation, and
 refusals appear in the status line. A click whose Create/Update label was
 changed by the refresh does nothing and asks for another click. Refresh is
-event-driven, with no polling. The options live only on the guide, not in the
+event-driven, with no polling. Rig ids are cached per selected layer and
+re-read only when the comp, the selection, or a selected layer's comment
+changes, and fresh for every panel action, so a click never walks the property tree
+of an ordinary selected layer. The options live only on the guide, not in the
 panel.
 
 ## Status messages
