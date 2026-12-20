@@ -459,6 +459,22 @@ undo.begin = undo.end = 0;
 api.withUndoGroup("x", function () {});
 try { api.withUndoGroup("x", function () { throw new Error("boom"); }); } catch (error) {}
 assert(undo.begin === 2 && undo.end === 2, "undo groups are unbalanced when an action throws");
+// A nested group (another tool or a Motion MCP batch already holds one) must
+// not reach AE: only the outermost pair opens and closes, and the shared
+// depth returns to 0 even when the inner action throws.
+undo.begin = undo.end = 0;
+api.withUndoGroup("outer", function () {
+    api.withUndoGroup("inner", function () {});
+    try { api.withUndoGroup("inner", function () { throw new Error("boom"); }); } catch (error) {}
+});
+assert(undo.begin === 1 && undo.end === 1, "a nested undo group reached AE");
+assert(host.$.global.__aeUndoDepth === 0, "the shared undo depth did not return to 0");
+host.$.global.__aeUndoDepth = 1;
+undo.begin = undo.end = 0;
+api.withUndoGroup("x", function () {});
+assert(undo.begin === 0 && undo.end === 0, "an outer group held elsewhere was not respected");
+assert(host.$.global.__aeUndoDepth === 1, "the outer depth was changed");
+host.$.global.__aeUndoDepth = 0;
 
 // Refused actions validate before opening an undo group.
 function fakeLayer(comp, index, props) {
