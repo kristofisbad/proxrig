@@ -254,8 +254,7 @@ them react as they pass it. This contract is identical in both repositories'
   ProxRig's block, which then reacts to the keys. ProxRig Bake refuses while
   an AutoCarousel block is present: `Bake the carousel first.`
 - **ProxRig Delay** measures its lag with the carousel block on. On cards
-  that keep moving the lag is a snapshot; the panel notes this, and it is a
-  known limit.
+  that keep moving the lag is a snapshot; this is a known limit.
 - **Overlaps on one card:** 3D AutoCarousel turns cards through Orientation
   and ProxRig Rotate writes Z Rotation, so those never stack. 2D Rotation,
   Position, Scale, and Opacity stack.
@@ -265,10 +264,10 @@ them react as they pass it. This contract is identical in both repositories'
   The ProxRig panel adds nothing.
 - **Tests (both repos):** a shared fixture of stacked expressions (both
   apply orders, remove either, re-apply, Update of either side, foreign and
-  older-version expressions refused) in each Node smoke test; the AE
-  self-tests build both rigs on one comp and check evaluated values against
-  carousel-only plus reaction-only math; ProxRig's bench reruns on
-  carousel-driven targets.
+  older-version expressions refused) in each Node smoke test;
+  AutoCarousel's AE self-test builds both real rigs on one comp and checks
+  evaluated values against carousel-only plus reaction-only math; ProxRig's
+  uses a synthetic AutoCarousel block.
 
 ## Tests
 
