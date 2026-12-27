@@ -13,7 +13,7 @@
 (function proxRigSelfTest() {
     var TEST_NAME = "ProxRig Self-Test";
     var FIXTURE_PREFIX = "__ProxRig_SelfTest_";
-    var EXPECTED_TESTS = 72;
+    var EXPECTED_TESTS = 74;
     var selftest = $.global.AE_SELFTEST;
     var unattended = !!(selftest && selftest.unattended);
     var sessionId = "prst_" + new Date().getTime();
@@ -1465,6 +1465,59 @@
             api.removeRig(comp, rigB.id);
             assertTrue(scale(targetB).expression === "", "Remove left Pose expression");
             assertTrue(guideCount(comp) === 0, "Remove left Pose guide");
+        });
+
+        test("Bake of a Pose on a checkbox holds and switches with the reaction", function () {
+            var comp = makeFixture("Pose_Checkbox_Bake");
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var pose = addLayer(comp, "Pose", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var poseBox = pose.property("ADBE Effect Parade").addProperty("ADBE Checkbox Control").property(1);
+            poseBox.setValuesAtTimes([0, 1], [0, 1]);
+            target.property("ADBE Effect Parade").addProperty("ADBE Checkbox Control");
+            position(driver).setValuesAtTimes([0, 1], [[100, 200], [1500, 200]]);
+            comp.workAreaStart = 0;
+            comp.workAreaDuration = 1;
+            var rig = api.createRig(comp, [driver], [target], ["pose"], pose);
+            var times = api.workAreaTimes(comp);
+            var live = [];
+            var box = target.property("ADBE Effect Parade").property("ADBE Checkbox Control").property(1);
+            for (var i = 0; i < times.length; i++) live.push(box.valueAtTime(times[i], false));
+            assertTrue(live[0] === 1 && live[live.length - 1] === 0, "The reaction does not switch the checkbox");
+            bake(comp, rig.id);
+            box = target.property("ADBE Effect Parade").property("ADBE Checkbox Control").property(1);
+            assertTrue(box.expression === "", "Bake left the expression");
+            assertEqual(box.numKeys, 2, "One key per change");
+            for (i = 0; i < times.length; i++) assertEqual(box.valueAtTime(times[i], false), live[i], "Baked checkbox at " + times[i]);
+        });
+
+        test("A failed Create or Update restores Pose expressions on effect parameters", function () {
+            var comp = makeFixture("Pose_Effect_Rollback");
+            var driver = addLayer(comp, "Driver", [100, 200], false);
+            var pose = addLayer(comp, "Pose", [500, 200], false);
+            var target = addLayer(comp, "Target", [100, 200], false);
+            var added = addLayer(comp, "Added", [100, 200], false);
+            pose.property("ADBE Effect Parade").addProperty("ADBE Slider Control").property(1).setValuesAtTimes([0, 1], [0, 50]);
+            target.property("ADBE Effect Parade").addProperty("ADBE Slider Control").property(1).setValue(10);
+            added.property("ADBE Effect Parade").addProperty("ADBE Slider Control").property(1).setValue(10);
+            function slider(layer) { return layer.property("ADBE Effect Parade").property("ADBE Slider Control").property(1); }
+            var threw = false;
+            api.setFault("create");
+            try { api.createRig(comp, [driver], [target], ["pose"], pose); } catch (createError) { threw = true; }
+            api.setFault("");
+            assertTrue(threw, "The forced Create failure did not happen");
+            assertEqual(slider(target).expression, "", "Create left its expression on the slider");
+            assertEqual(slider(target).value, 10, "Slider value");
+
+            var rig = api.createRig(comp, [driver], [target], ["pose"], pose);
+            var before = slider(target).expression;
+            threw = false;
+            api.setFault("update");
+            try { api.updateRig(comp, rig.id, [driver], ["pose"], [added], pose); } catch (updateError) { threw = true; }
+            api.setFault("");
+            assertTrue(threw, "The forced Update failure did not happen");
+            assertEqual(slider(target).expression, before, "Update changed the rig's slider");
+            assertEqual(slider(added).expression, "", "Update left its expression on the new target");
         });
 
         test("RigStack with synthetic AutoCarousel block", function () {

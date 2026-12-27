@@ -3,7 +3,7 @@
 Current product contract. Git history holds how it got here.
 
 **Status:** v10 implemented (Pose and the ProxRig side of the shared
-stack). Last host run: 2026-12-12, After Effects 26.5.4x3, 72 of 72 self-test
+stack). Last host run: 2026-12-27, After Effects 26.5.4x3, 74 of 74 self-test
 cases passed; `node tests/proxrig_smoke.js` passes. Narrow and wide panel
 screenshots were last checked on 2026-11-19.
 
@@ -284,7 +284,7 @@ them react as they pass it. This contract is identical in both repositories'
   `../autocarousel/AutoCarousel-CEP/jsx/RigStack.jsx` (skipped with a note
   only when that checkout is missing).
 - `tests/ProxRig-SelfTest.jsx` runs unattended through the `AE_SELFTEST`
-  runner (72 cases). It covers the core API across layer kinds, frame rates,
+  runner (74 cases). It covers the core API across layer kinds, frame rates,
   inputs, options, adding and partially removing targets, repeat and cleanup,
   and forced mid-operation failures in Create, Update, and Bake; Pose on
   Roundness, Tint amount, Scale, and precomp Time Remap, a live re-point of
