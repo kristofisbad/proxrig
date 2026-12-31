@@ -24,17 +24,12 @@ Standalone ProxRig After Effects tool; this repository is the canonical source.
   `ProxRig:v10;` metadata. v9 and older rigs are user content and are never
   changed.
 
-The `run-ae-selftest.mjs` and `sync-installed.mjs` commands below need AE on the
-same machine; from the dev server the owner runs `ae-tests.cmd proxrig` and
-`ae-update.cmd` on the PC instead.
-
 Checks follow the `Plain JSX tool loop` in the shared `ae-extendscript-wsl`
 skill. Here:
 
 ```bash
 node tests/proxrig_smoke.js
-node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots <dir> tests/ProxRig-SelfTest.jsx   # look at the screenshots
-node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs tests/ProxRig-Bench.jsx
-# the post-commit/post-merge hook installs ProxRig.jsx into AE 2026 on main and pull (ae-install.json); by hand:
-node .claude/skills/ae-extendscript-wsl/scripts/sync-installed.mjs .
+ae-pc test proxrig --shots <dir> tests/ProxRig-SelfTest.jsx   # look at the screenshots
+ae-pc test proxrig tests/ProxRig-Bench.jsx
+ae-pc update proxrig   # installs ProxRig.jsx from the last commit on main (ae-install.json)
 ```
