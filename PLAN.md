@@ -296,4 +296,5 @@ them react as they pass it. This contract is identical in both repositories'
 
 ## Open items
 
-- None.
+- Approved by the owner on 2026-12-20, not built yet: inverse kinematics for a
+  chain of two or three bones, made from the selected layers.
