@@ -293,8 +293,3 @@ them react as they pass it. This contract is identical in both repositories'
   remove either, Bake refusal). It also builds the real panel, drives it with
   `notify`, and captures narrow and wide screenshots with `--shots`.
 - Manual checks: one-step Undo, docked-panel layout, and mouse-driven refresh.
-
-## Open items
-
-- Approved by the owner on 2026-12-20, not built yet: inverse kinematics for a
-  chain of two or three bones, made from the selected layers.
